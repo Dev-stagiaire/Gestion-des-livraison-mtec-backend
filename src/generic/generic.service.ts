@@ -61,7 +61,8 @@ export class Generic{
         paginationDto: PaginationDto,
         repository: Repository<T>,
         relations: FindOptionsRelations<T>,
-        keys: K[], filter_where_clause: FindOptionsWhere<T>): Promise<{}>{
+        keys: K[],
+        filter_where_clause: FindOptionsWhere<T>): Promise<{}>{
 
         let where: FindOptionsWhere<T>[] = [];
         if (keys.length > 1) {
@@ -107,8 +108,8 @@ export class Generic{
             return this.transfert(userResponseDto, user);
         });
         return{
-        results: results,
-        count: count,
+            results: results,
+            count: count,
         }
     }
 

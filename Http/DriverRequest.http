@@ -1,0 +1,60 @@
+### Create driver (statusId : id d'une valeur de GET /drivers/status, référentiel DRIVER_STATUS ; 400 sinon)
+
+POST http://localhost:3000/drivers/create
+Content-Type: application/json
+Authorization: Bearer 
+
+{
+  "userId": 1,
+  "name": "Rakoto Jean",
+  "matricule": "DRV-001",
+  "phone": "0341234567",
+  "licenseNumber": "LIC-2026-0001",
+  "licenseValidated": "2027-11-01",
+  "statusId": 1
+}
+
+### Update driver
+
+PATCH http://localhost:3000/drivers/update/1
+Content-Type: application/json
+Authorization: Bearer 
+
+{
+  "name": "Rakoto Jean",
+  "statusId": 1
+}
+
+### Find driver
+
+GET http://localhost:3000/drivers/find/1
+Content-Type: application/json
+Authorization: Bearer 
+
+
+### Find all driver with filter and pagination
+
+GET http://localhost:3000/drivers/all
+Content-Type: application/json
+Authorization: Bearer 
+
+{
+  "searchTerm": "rakoto",
+  "status": 1,
+  "limit": 10,
+  "offset": 0
+}
+
+### A tester
+
+{
+    "searchTerm": "DRV-001",
+    "limit": 10,
+    "offset": 0 
+}
+{
+    "status": 0,
+    "limit": 5,
+    "offset": 5 
+}
+

@@ -1,0 +1,78 @@
+### Create vehicle (name obligatoire ; plate_number unique : 409 ; payload_capacity en kg, cargo_volume en m³ ;
+### statusId / typeId : ids de GET /vehicle/status et /vehicle/types, sinon 400)
+
+POST http://localhost:3000/vehicle
+Content-Type: application/json
+Authorization: Bearer
+
+{
+  "name": "Isuzu NPR",
+  "plate_number": "1234 TBA",
+  "immatriculation": "1234 TBA",
+  "marque": "Isuzu",
+  "model": "NPR",
+  "payload_capacity": 3500,
+  "cargo_volume": 18,
+  "statusId": 1
+}
+
+### Statuts de véhicule (référentiel VEHICLE_STATUS)
+
+GET http://localhost:3000/vehicle/status
+Authorization: Bearer
+
+### Types de véhicule (référentiel VEHICLE_TYPE)
+
+GET http://localhost:3000/vehicle/types
+Authorization: Bearer
+
+### Get vehicles data from external service (paramètres MTEC_* de la configuration du service externe)
+
+GET http://localhost:3000/vehicle/external/service/1
+Authorization: Bearer
+
+### Parse external service data by customer email
+
+GET http://localhost:3000/vehicle/parse/data/1?customerEmail=client@example.com
+Authorization: Bearer
+
+### Retrieve and save vehicles from external service
+
+POST http://localhost:3000/vehicle/retrieve/save/vehicles/1
+Content-Type: application/json
+Authorization: Bearer
+
+{
+  "customerEmail": "client@example.com"
+}
+
+### Find all vehicle with filter and pagination
+
+GET http://localhost:3000/vehicle/find/all
+    ?searchTerm=TBA
+    &statusId=1
+    &limit=10
+    &offset=0
+Authorization: Bearer
+
+### Find vehicle by ID
+
+GET http://localhost:3000/vehicle/find/1
+Authorization: Bearer
+
+### Update vehicle (capacité du véhicule importé, statut…)
+
+PATCH http://localhost:3000/vehicle/update/1
+Content-Type: application/json
+Authorization: Bearer
+
+{
+  "payload_capacity": 1200,
+  "cargo_volume": 8,
+  "statusId": 3
+}
+
+### Delete vehicle (suppression douce)
+
+DELETE http://localhost:3000/vehicle/delete/1
+Authorization: Bearer

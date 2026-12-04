@@ -1,7 +1,7 @@
 import { IsEmail } from "class-validator";
-import { ApiDto } from "./api.dto";
 
-export class ParseDataDto extends ApiDto {
+export class ParseDataDto {
+
     @IsEmail()
-    customer_email: string;
+    customerEmail: string;
 }

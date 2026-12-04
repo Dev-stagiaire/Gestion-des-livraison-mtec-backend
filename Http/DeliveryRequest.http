@@ -1,0 +1,44 @@
+### create delivery
+
+POST http://localhost:3000/delivery/create
+Content-Type: application/json
+Authorization: Bearer 
+
+### update delivery
+
+PATCH http://localhost:3000/delivery/update/1
+Content-Type: application/json
+Authorization: Bearer 
+
+### get all delivery with filter and pagination 
+
+GET http://localhost:3000/delivery/all
+Content-Type: application/json
+Authorization: Bearer 
+
+### find delivery by id 
+
+GET http://localhost:3000/delivery/find/1
+Content-Type: application/json
+Authorization: Bearer 
+
+### Driver declare arrive at site
+
+POST http://localhost:3000/delivery/arrive-at/1
+Content-Type: application/json
+Authorization: Bearer 
+
+### Driver close delivery
+
+POST http://localhost:3000/delivery/close/1
+Content-Type: application/json
+Authorization: Bearer 
+### Statuts de livraison
+
+GET http://localhost:3000/delivery/status
+Authorization: Bearer 
+
+### Supprimer une livraison (suppression douce ; 409 si clôturée)
+
+DELETE http://localhost:3000/delivery/1
+Authorization: Bearer 

@@ -1,0 +1,73 @@
+### Report an incident on a delivery (type : id d'une valeur de GET /incident/types, référentiel INCIDENT_TYPE ; 400 sinon)
+
+POST http://localhost:3000/incident/report/1
+Content-Type: application/json
+Authorization: Bearer
+
+{
+  "checkLocalId": "3f2b8c1e-7a4d-4e9b-9c21-5d8e6f0a1b23",
+  "type": 1,
+  "cause": "Client absent",
+  "description": "Le client n'était pas présent à l'adresse de livraison.",
+  "latitude": -18.8792,
+  "longitude": 47.5079
+}
+
+### Find all incident with filter and pagination
+
+GET http://localhost:3000/incident/all
+    ?searchTerm=absent
+    &type=1
+    &deliveryId=1
+    &startDate=2026-11-01
+    &endDate=2026-11-30
+    &limit=10
+    &offset=0
+Content-Type: application/json
+Authorization: Bearer
+
+### Find incident by ID
+
+GET http://localhost:3000/incident/find/1
+Content-Type: application/json
+Authorization: Bearer
+
+### Find incidents by delivery ID (même route que find/:id)
+
+GET http://localhost:3000/incident/find/1
+Content-Type: application/json
+Authorization: Bearer
+
+### Update incident
+
+PATCH http://localhost:3000/incident/update/1
+Content-Type: application/json
+Authorization: Bearer
+
+{
+  "cause": "Adresse introuvable",
+  "description": "L'adresse indiquée sur le bon est incorrecte."
+}
+
+### Remove incident
+
+DELETE http://localhost:3000/incident/1
+Content-Type: application/json
+Authorization: Bearer
+
+### Add attachement (photo) to an incident
+
+POST http://localhost:3000/incident/1/attachement
+Content-Type: multipart/form-data; boundary=IncidentBoundary
+Authorization: Bearer
+
+--IncidentBoundary
+Content-Disposition: form-data; name="checkLocalId"
+
+9a1c4e7f-2b3d-4c8e-8f10-6a7b5c4d3e21
+--IncidentBoundary
+Content-Disposition: form-data; name="photo"; filename="photo.jpg"
+Content-Type: image/jpeg
+
+< ./photo.jpg
+--IncidentBoundary--

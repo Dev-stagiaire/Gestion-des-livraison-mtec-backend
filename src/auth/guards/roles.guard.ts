@@ -32,7 +32,8 @@ export class RolesGuard implements CanActivate{
 
         if(!user_) throw new NotFoundException("Utilisateur introuvable");
 
-        return roles.every(role => role === user_.role.name); 
+        // Utilisateur sans rôle : refusé (403, au lieu d'une TypeError en 500)
+        return roles.every(role => role === user_.role?.name);
     }
     
 }

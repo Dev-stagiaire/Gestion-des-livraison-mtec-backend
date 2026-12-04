@@ -90,6 +90,15 @@ in nest-cli :
 - npm i --save @nestjs/axios axios
 - npm i axios 
 
+[TIMEZONE]
+- npm install luxon
+- npm install -D @types/luxon
+
+[MULTER]
+- npm install -D @types/multer
+- [#] Multer est la bibliothèque qui lit les fichiers envoyés en multipart/form-data.
+- [#] Le callback sert à indiquer à Multer le résultat de l'opération : soit continuer avec succès, soit signaler une erreur.
+
 ## Synchrone
 Commander
    ↓

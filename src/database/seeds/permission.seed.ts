@@ -26,6 +26,16 @@ export default class PermissionSeed implements Seeder{
             'UPDATE_USER',
             'READ_USER',
             'DELETE_USER',
+
+            // Utilisées par DriversController (@RequiredPermission)
+            'CREATE_DRIVER',
+            'UPDATE_DRIVER',
+            'DELETE_DRIVER',
+
+            // Utilisées par DeliveryController (@RequiredPermission)
+            'CREATE_DELIVERY',
+            'UPDATE_DELIVERY',
+            'DELETE_DELIVERY',
         ];
 
         let permissions_saved = await generic.createAfterCheck(dataSource, Permission, 'name', permissions);

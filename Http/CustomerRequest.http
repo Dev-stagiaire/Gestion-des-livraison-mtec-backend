@@ -1,0 +1,60 @@
+### Create customer
+
+POST http://localhost:3000/customer/create
+Content-Type: application/json
+Authorization: Bearer
+
+{
+  "userId": 1,
+  "name": "Rabe Marie",
+  "civility": "Mme",
+  "company": "Société Rabe SARL",
+  "country": "Madagascar",
+  "city": "Antananarivo",
+  "postCode": "101",
+  "address": "Lot II A 45 Analakely",
+  "phone": "0341234567",
+  "email": "client@example.com",
+  "latitude": -18.9100,
+  "longitude": 47.5250
+}
+
+### Find all customer
+
+GET http://localhost:3000/customer/all
+Content-Type: application/json
+Authorization: Bearer
+
+### Find all customer with filter and pagination
+
+GET http://localhost:3000/customer/filters
+    ?searchTerm=Rabe
+    &city=Antananarivo
+    &postCode=101
+    &limit=10
+    &offset=0
+Content-Type: application/json
+Authorization: Bearer
+
+### Find customer by ID
+
+GET http://localhost:3000/customer/find/1
+Content-Type: application/json
+Authorization: Bearer
+
+### Update customer
+
+PATCH http://localhost:3000/customer/update/1
+Content-Type: application/json
+Authorization: Bearer
+
+{
+  "phone": "0331234567",
+  "address": "Lot IV B 12 Ankorondrano"
+}
+
+### Remove customer
+
+DELETE http://localhost:3000/customer/1
+Content-Type: application/json
+Authorization: Bearer

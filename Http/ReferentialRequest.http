@@ -1,0 +1,75 @@
+### Référentiels système (statuts, priorités, types utilisés par l'application) : créés au démarrage du serveur ;
+### leur code et celui de leurs valeurs ne peuvent être ni modifiés ni supprimés (409) ; les libellés, si.
+
+### Créer un référentiel (ADMIN ; kind : status | type ; code mis en majuscules, espaces → _ ; 409 si code ou nom existe)
+
+POST http://localhost:3000/referential/create
+Content-Type: application/json
+Authorization: Bearer
+
+{
+    "kind": "status",
+    "code": "PAYMENT_STATUS",
+    "name": "Statuts de paiement"
+}
+
+### Liste des référentiels d'une catégorie (recherche sur le nom ou le code ; limit 1 à 100)
+
+GET http://localhost:3000/referential/find/all?kind=status&search_term=mission&limit=100&offset=0
+Authorization: Bearer
+
+### Référentiel par ID
+
+GET http://localhost:3000/referential/find/1
+Authorization: Bearer
+
+### Modifier un référentiel (ADMIN)
+
+PATCH http://localhost:3000/referential/update/1
+Content-Type: application/json
+Authorization: Bearer
+
+{
+    "name": "Statuts des livraisons"
+}
+
+### Supprimer un référentiel (ADMIN ; suppression douce ; 409 s'il a encore des valeurs)
+
+DELETE http://localhost:3000/referential/remove/1
+Authorization: Bearer
+
+### Toutes les valeurs d'un référentiel par son code (listes de choix : statuts, priorités, types)
+
+GET http://localhost:3000/referential/code/VEHICLE_STATUS/values
+Authorization: Bearer
+
+### Valeurs d'un référentiel (404 si le référentiel n'existe pas)
+
+GET http://localhost:3000/referential/1/values?search_term=&limit=10&offset=0
+Authorization: Bearer
+
+### Ajouter une valeur (ADMIN ; code facultatif, déduit du nom : « En pause » → EN_PAUSE ; 409 si doublon dans ce référentiel)
+
+POST http://localhost:3000/referential/value/create
+Content-Type: application/json
+Authorization: Bearer
+
+{
+    "referentialId": 1,
+    "name": "En pause"
+}
+
+### Modifier une valeur (ADMIN)
+
+PATCH http://localhost:3000/referential/value/update/1
+Content-Type: application/json
+Authorization: Bearer
+
+{
+    "name": "Réussie"
+}
+
+### Supprimer une valeur (ADMIN ; suppression douce)
+
+DELETE http://localhost:3000/referential/value/remove/1
+Authorization: Bearer

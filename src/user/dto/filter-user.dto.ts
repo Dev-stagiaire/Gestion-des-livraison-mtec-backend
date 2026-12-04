@@ -1,15 +1,34 @@
-import { Type } from "class-transformer";
-import { IsBoolean, IsOptional, IsString } from "class-validator";
+import { Transform, Type } from "class-transformer";
+import { IsBoolean, IsInt, IsOptional, IsString, Max, Min } from "class-validator";
 
 export class FilterUserDto{
+
 
     @IsOptional()
     @Type(() => String)
     @IsString()
-    role?: string;
+    searchTerm?: string;
+
 
     @IsOptional()
-    @Type(() => Boolean)
+    @Type(() => Number)
+    @IsInt()
+    roleId?: number;
+
+    // Query string "true" / "false" (@Type(() => Boolean) transformait "false" en true)
+    @IsOptional()
+    @Transform(({ value }) => (value === 'true' ? true : value === 'false' ? false : value))
     @IsBoolean()
-    is_active?: boolean;
+    isActive?: boolean;
+
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    @Max(100)
+    limit: number;
+
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    offset: number
 }

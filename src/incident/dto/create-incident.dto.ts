@@ -1,0 +1,31 @@
+import { Type } from "class-transformer";
+import { IsInt, IsLatitude, IsLongitude, IsNotEmpty, IsString, IsUUID, MaxLength, Min } from "class-validator";
+
+export class CreateIncidentDto {
+
+    // Identifiant généré hors ligne par l'application mobile : un même incident n'est enregistré qu'une fois
+    @IsUUID()
+    checkLocalId: string;
+
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    type: number;
+
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(255)
+    cause: string;
+
+    @IsString()
+    @MaxLength(2000)
+    description: string;
+
+    @Type(() => Number)
+    @IsLatitude()
+    latitude: number;
+
+    @Type(() => Number)
+    @IsLongitude()
+    longitude: number;
+}

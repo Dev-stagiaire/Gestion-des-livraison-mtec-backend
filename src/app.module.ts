@@ -25,6 +25,10 @@ import { DriversModule } from './drivers/drivers.module';
 import { CustomerModule } from './customer/customer.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { CommonModule } from './common/common.module';
+import { DeliveryModule } from './delivery/delivery.module';
+import { IncidentModule } from './incident/incident.module';
+import { ReferentialsModule } from './referentials/referentials.module';
+import { DashboardModule } from './dashboard/dashboard.module';
 
 @Module({
   imports: [AuthModule, UserModule, UserModule,
@@ -38,7 +42,7 @@ import { CommonModule } from './common/common.module';
       type: 'postgres',
       host: process.env.DB_HOST || 'localhost',
       port: Number(process.env.DB_PORT) || 5432,
-      username: process.env.BD_USERNAME || 'postgres',
+      username: process.env.DB_USERNAME || 'postgres',
       password: process.env.DB_PASSWORD || '',
       database: process.env.DATABASE || 'glivraison',
       synchronize: true, // Set to false in production to prevent data loss!
@@ -78,6 +82,10 @@ import { CommonModule } from './common/common.module';
     CustomerModule,
     DeliveryNoteModule,
     CommonModule,
+    DeliveryModule,
+    IncidentModule,
+    ReferentialsModule,
+    DashboardModule,
   ],
   controllers: [AppController],
   providers: [AppService, MailService,Generic,

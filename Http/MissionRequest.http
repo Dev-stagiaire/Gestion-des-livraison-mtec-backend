@@ -1,0 +1,136 @@
+### Creer une mission (statut "planned" ; plannedDepartureTime : heure locale HH:MM)
+
+POST http://localhost:3000/mission/create
+Content-Type: application/json
+Authorization: Bearer
+
+{
+    "driverId": 1,
+    "vehicleId": 2,
+    "date": "2026-12-01",
+    "plannedDepartureTime": "08:20",
+    "observation": ""
+}
+
+### Find all mission with filter and pagination (query string ; dates incluses ; isClosed=false : missions ouvertes)
+
+GET http://localhost:3000/mission/all?searchTerm=2365%20TBA&statusId=1&driverId=1&startDate=2026-11-01&endDate=2026-11-30&isClosed=false&limit=10&offset=0
+Authorization: Bearer
+
+### Statuts de mission (référentiel MISSION_STATUS, créé au démarrage du serveur ; ids de ces valeurs pour le filtre statusId)
+
+GET http://localhost:3000/mission/status
+Authorization: Bearer
+
+### Find mission by ID
+
+GET http://localhost:3000/mission/find/1
+Authorization: Bearer
+
+### Update mission (409 si clôturée)
+
+PATCH http://localhost:3000/mission/1
+Content-Type: application/json
+Authorization: Bearer
+
+{
+  "driverId": 1,
+  "vehicleId": 2,
+  "date": "2026-11-25",
+  "plannedDepartureTime": "08:20",
+  "observation": "Départ prévu à l'heure."
+}
+
+### Delete mission (suppression douce ; 409 si clôturée ou si elle a encore des livraisons)
+
+DELETE http://localhost:3000/mission/1
+Authorization: Bearer
+
+### Get all mission's deliveries (ordre de passage)
+
+GET http://localhost:3000/mission/all/deliveries/1
+Authorization: Bearer
+
+### Ajouter des bons de livraison à la mission : une livraison par bon, en fin de tournée.
+### Poids / volume : totalWeight / totalVolume des bons ; place : payload_capacity / cargo_volume du véhicule.
+### 422 si tout ne tient pas : rien n'est ajouté, la réponse donne fittingDeliveryNoteIds (bons qui tiennent),
+### rejectedDeliveryNoteIds, remainingWeightKg, remainingVolumeM3. 409 bon déjà planifié ou mission clôturée.
+
+POST http://localhost:3000/mission/1/delivery-notes
+Content-Type: application/json
+Authorization: Bearer
+
+{
+  "deliveryNoteIds": [12, 13, 14]
+}
+
+### Rattacher une livraison existante à la mission (fin de tournée ; 422 si elle ne tient pas)
+
+POST http://localhost:3000/mission/1/deliveries/5
+Authorization: Bearer
+
+### Missions ouvertes ayant la place pour tous les bons sélectionnés
+
+POST http://localhost:3000/mission/eligible
+Content-Type: application/json
+Authorization: Bearer
+
+{
+  "deliveryNoteIds": [12, 13]
+}
+
+### Mission ouverte qui prend le plus de bons parmi la sélection (null si aucune)
+
+POST http://localhost:3000/mission/suggested
+Content-Type: application/json
+Authorization: Bearer
+
+{
+  "deliveryNoteIds": [12, 13]
+}
+
+### Validations de la mission
+
+GET http://localhost:3000/mission/1/validations
+Authorization: Bearer
+
+### Validate a mission planing
+
+PATCH http://localhost:3000/mission/1/validate/planing
+Authorization: Bearer
+
+### Validate a mission closure (la mission est clôturée ensuite)
+
+PATCH http://localhost:3000/mission/1/validate/closure
+Authorization: Bearer
+
+### Accept mission by driver (compte connecté = chauffeur de la mission, sinon 403)
+
+PATCH http://localhost:3000/mission/accept/1
+Authorization: Bearer
+
+### Départ de la mission (chauffeur de la mission uniquement) : mission « En route » (ON_ROUTE)
+### 403 autre compte, 409 mission clôturée ou départ déjà enregistré, 400 heure dans le futur
+
+POST http://localhost:3000/mission/departure/1
+Content-Type: application/json
+Authorization: Bearer
+
+{
+    "occurredAt": "2026-12-04T07:30:00+03:00",
+    "latitude": -18.9086,
+    "longitude": 47.5255
+}
+
+### Retour de la mission (chauffeur) : tournée terminée, mission « Livrée » (DELIVERED) en attente de la validation de clôture
+### 400 retour sans départ ou avant le départ, 409 retour déjà enregistré
+
+POST http://localhost:3000/mission/return/1
+Content-Type: application/json
+Authorization: Bearer
+
+{
+    "occurredAt": "2026-12-04T17:00:00+03:00",
+    "latitude": -18.9086,
+    "longitude": 47.5255
+}

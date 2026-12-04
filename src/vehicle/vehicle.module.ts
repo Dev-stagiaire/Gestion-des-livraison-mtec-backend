@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Logger, Module } from '@nestjs/common';
 import { HttpModule, HttpService } from '@nestjs/axios';
 import { VehicleService } from './vehicle.service';
 import { VehicleController } from './vehicle.controller';
@@ -8,6 +8,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Vehicle } from './entities/vehicule.entity';
 import { CommonService } from '../common/common.service';
 import { Configuration } from '../common/entities/configuration.entity';
+import { ExternalService } from '../common/entities/ExternalService.entity';
 
 @Module({
   imports: [ 
@@ -20,10 +21,10 @@ import { Configuration } from '../common/entities/configuration.entity';
       maxRedirects: 5,
     }),
     ConfigModule,
-    TypeOrmModule.forFeature([Vehicle, Configuration])
+    TypeOrmModule.forFeature([Vehicle, Configuration, ExternalService])
   ],
   controllers: [VehicleController],
-  providers: [VehicleService, Generic, CommonService],
+  providers: [VehicleService, Generic, CommonService, Logger],
   exports: [TypeOrmModule]
 })
 export class VehicleModule {}

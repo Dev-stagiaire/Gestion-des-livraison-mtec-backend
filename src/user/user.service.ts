@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, InternalServerError
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { ValidateUserDto } from './dto/validate-user.dto';
-import { FindOptionsRelations, FindOptionsWhere, Repository } from 'typeorm';
+import { Brackets, FindOptionsRelations, FindOptionsWhere, Repository } from 'typeorm';
 import { User } from './entities/user.entity';
 import { Role } from '../role/entities/role.entity';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -18,6 +18,9 @@ import { CreateMailDto } from '../common/mail/dto/create-mail.dto';
 import { QueryDto } from '../common/dto/query.dto';
 import { UserResponseDto } from '../auth/dto/user-response.dto';
 import { ActiveUserAccountDto } from './dto/active-user-account.dto';
+import { off } from 'process';
+import { Customer } from '../customer/entities/customer.entity';
+import { Driver } from '../drivers/entities/driver.entity';
 
 @Injectable()
 export class UserService {
@@ -32,6 +35,12 @@ export class UserService {
 
     @InjectRepository(ResetTokens)
     private resetTokensRepository: Repository<ResetTokens>,
+
+    @InjectRepository(Customer)
+    private customerRepository: Repository<Customer>,
+
+    @InjectRepository(Driver)
+    private driverRepository: Repository<Driver>,
 
     private readonly mailService: MailService,
 
@@ -52,6 +61,37 @@ export class UserService {
             throw new ConflictException('Email already exists');
           }
 
+          if (createUserDto.customerId && createUserDto.driverId) {
+            throw new BadRequestException("Un compte ne peut être rattaché qu'à un client ou à un chauffeur");
+          }
+
+          // Client ou chauffeur à rattacher : vérifié avant toute écriture (aucun compte créé si le rattachement échoue)
+          let customer: Customer | null = null;
+          if (createUserDto.customerId) {
+              customer = await this.customerRepository.findOne({
+                  where: { id: createUserDto.customerId }
+              });
+              if (!customer) {
+                throw new NotFoundException("Client introuvable");
+              }
+              if (customer.userId) {
+                throw new ConflictException("Ce client a déjà un compte utilisateur");
+              }
+          }
+
+          let driver: Driver | null = null;
+          if (createUserDto.driverId) {
+              driver = await this.driverRepository.findOne({
+                  where: { id: createUserDto.driverId }
+              });
+              if (!driver) {
+                throw new NotFoundException("Chauffeur introuvable");
+              }
+              if (driver.userId) {
+                throw new ConflictException("Ce chauffeur a déjà un compte utilisateur");
+              }
+          }
+
           let user = new User();
           user = this.generic.transfert(user, createUserDto);
           user.password = await this.generic.hasher(process.env.JWT_SECRET || "testkjasldfhbsclawhejfgjsbclawhfjkbedc");
@@ -61,7 +101,19 @@ export class UserService {
           }
           user.is_active = false;
 
-          const user_saved = await this.userRepository.save(user);
+          // Compte et rattachement enregistrés ensemble : pas de compte orphelin si le rattachement échoue
+          const user_saved = await this.userRepository.manager.transaction(async (manager) => {
+              const saved = await manager.save(user);
+              if (customer) {
+                  customer.userId = saved.id;
+                  await manager.save(customer);
+              }
+              if (driver) {
+                  driver.userId = saved.id;
+                  await manager.save(driver);
+              }
+              return saved;
+          });
           const url = process.env.BASE_URL + `/activate-user-account?token=`
 
           return this.SendVerificationLink(user_saved.id, "item", "Activate_account", url,  user_saved.email);
@@ -126,93 +178,56 @@ export class UserService {
     }
   }
 
-  async filterUser(filterUserDto: FilterUserDto): Promise<{}>{
-      
-      const filter_clause_where: FindOptionsWhere<User> = {};
-      const keys = Object.keys(filterUserDto) ; 
-      let i = 0;
-      for(const key of keys){
-          if (Object.values(filterUserDto)[i]) {
-            filter_clause_where[key] = Object.values(filterUserDto)[i]; 
-          }
-          i++;
+  async filterUsers(filterUserDto: FilterUserDto){
+
+      const searchTerm = filterUserDto.searchTerm;
+      const roleId = filterUserDto.roleId;
+      const isActive = filterUserDto.isActive;
+      const limit = filterUserDto.limit;
+      const offset = filterUserDto.offset
+
+      // Alias "u" partout (les conditions utilisaient "m", qui n'existe pas : erreur SQL)
+      const baseQuery = this.userRepository
+          .createQueryBuilder('u')
+          .leftJoinAndSelect('u.role', 'r');
+
+      if (searchTerm?.trim()) {
+          // % et _ saisis par l'utilisateur sont cherchés tels quels
+          const escapedTerm = searchTerm.trim().replace(/[\\%_]/g, '\\$&');
+          baseQuery.andWhere(
+              new Brackets((query) => {
+                  query.where('u.first_name ILIKE :searchTerm')
+                    .orWhere('u.last_name ILIKE :searchTerm')
+                    .orWhere('u.email ILIKE :searchTerm')
+
+              }),
+
+              { searchTerm: `%${escapedTerm}%` }
+          );
       }
-      if (filterUserDto.role) {
-        const role = await this.roleService.findByName(filterUserDto.role);
-       
-        if (role) {
-            const clause = { id: role.id};
-            filter_clause_where['role'] = clause;  
-        }
+
+      if (roleId) {
+          baseQuery.andWhere('r.id = :roleId', {roleId});
       }
-      return filter_clause_where;
-        // return await this.generic.genericSearch(role.id.toString(), paginationDto, this.userRepository, relations, keys as (keyof User)[])
-  } 
 
-  async findAll(queryDto: QueryDto): Promise<{}> {
+      // isActive peut valoir false : on teste undefined, pas la valeur
+      if (isActive !== undefined) {
+          baseQuery.andWhere('u.is_active = :isActive', {isActive})
+      }
 
-    const filterUserDto = new FilterUserDto();
-    filterUserDto.role = queryDto.role;
-    filterUserDto.is_active = queryDto.is_active;
-    let filter_where_clause = {}
-    if (queryDto.role || queryDto.is_active) {
-      filter_where_clause = await this.filterUser(filterUserDto);
-    }
+      const [data, total] = await baseQuery
+                              .orderBy('u.id', 'ASC')
+                              .take(limit)
+                              .skip(offset)
+                              .getManyAndCount();
 
-      // console.dir(filter_where_clause);
-      const [users, total] = await this.userRepository.findAndCount({
-          relations: {
-            role: {
-              permissions: true,
-            }
-          },
-          where: filter_where_clause,
-          take: queryDto.limit,
-          skip: queryDto.offset, 
-      });
-      const results = users.map((user) => {
-          let userResponseDto = new UserResponseDto();
-          return this.generic.transfert(userResponseDto, user);
-      });
-      return {
-        data: results,
-        count: total,
-      };
-  }
-
-  async search(queryDto: QueryDto): Promise<{}>{
-
-    const filterUserDto = new FilterUserDto();
-    filterUserDto.role= queryDto.role;
-    filterUserDto.is_active= queryDto.is_active;
-    const paginationDto = new PaginationDto();
-    paginationDto.limit= queryDto.limit;
-    paginationDto.offset= queryDto.offset;
-
-    const email_regex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    const number_phone_regex = /^03+[23478][0-9]{7}$/;
-    const relations = {
-       role:{
-         permissions: true
-       },
-    } as FindOptionsRelations<User>;
-    let keys: (keyof User)[] = [];
-
-    if (email_regex.test(queryDto.search_term)) {
-        console.log("email");
-        keys = ["email"];
-    }
-    else if (number_phone_regex.test(queryDto.search_term)) {
-        console.log("phone");
-        keys = ["phone"];
-    }
-    else{
-      console.log("name");
-      keys = ["first_name", "last_name", "email"];
-    }
- 
-    const filter_where_clause = await this.filterUser(filterUserDto);
-    return await this.generic.genericSearch(queryDto.search_term, paginationDto, this.userRepository, relations, keys, filter_where_clause);
+      return{
+        // Le hash du mot de passe et l'OTP ne sortent jamais de l'API
+        data: data.map(({ password, otp_token, ...user }) => user),
+        total: total,
+        limit,
+        offset
+      }
 
   }
 

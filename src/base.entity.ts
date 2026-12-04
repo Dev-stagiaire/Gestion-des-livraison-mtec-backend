@@ -1,6 +1,5 @@
 import {Column, CreateDateColumn, DeleteDateColumn, Entity, PrimaryGeneratedColumn, UpdateDateColumn} from "typeorm";
 
-@Entity("base_entity")
 export abstract class BaseEntity{
 
     @PrimaryGeneratedColumn()

@@ -13,9 +13,11 @@ import { AuthGuard } from '../auth/guards/auth.guard';
 import { Generic } from '../generic/generic.service';
 import { RoleService } from '../role/role.service';
 import { PermissionService } from '../permission/permission.service';
+import { Customer } from '../customer/entities/customer.entity';
+import { Driver } from '../drivers/entities/driver.entity';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([User, Role, Permission, ResetTokens])],
+  imports: [TypeOrmModule.forFeature([User, Role, Permission, ResetTokens, Customer, Driver])],
   controllers: [UserController],
   providers: [UserService, MailService, Generic, RoleService, PermissionService],
   exports: [TypeOrmModule, UserService]

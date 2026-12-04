@@ -16,11 +16,11 @@ describe('AppController (e2e)', () => {
     await app.init();
   });
 
-  it('/ (GET)', () => {
+  it('/hello-world (GET)', () => {
     return request(app.getHttpServer())
-      .get('/')
+      .get('/hello-world')
       .expect(200)
-      .expect('Hello World!');
+      .expect(/^Dà jià hao M-TEC!\d{5}$/); // AppService.getHello appends a random 5-digit number
   });
 
   afterEach(async () => {

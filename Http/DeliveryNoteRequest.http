@@ -1,0 +1,64 @@
+### Allumer la synchronisation automatique de l'import EBP (toutes les 2 minutes)
+
+POST http://localhost:3000/delivery-note/sync/start
+Authorization: Bearer
+
+### Lancer l'import maintenant (renvoie l'état de la synchronisation)
+
+POST http://localhost:3000/delivery-note/sync/run
+Authorization: Bearer
+
+### Stop la synchronisation automatique
+
+POST http://localhost:3000/delivery-note/sync/stop
+Authorization: Bearer
+
+### État de la synchronisation (enabled, running, lastRunAt)
+
+GET http://localhost:3000/delivery-note/sync/status
+Authorization: Bearer
+
+### Statuts et priorités des bons (référentiels DELIVERY_NOTE_STATUS et DELIVERY_PRIORITY : { id, code, name })
+
+GET http://localhost:3000/delivery-note/status
+Authorization: Bearer
+
+###
+
+GET http://localhost:3000/delivery-note/priorities
+Authorization: Bearer
+
+### Find all delivery note avec filtre et pagination (query string ; jours du fuseau de l'application, inclus ; status / priority : ids des listes ci-dessus)
+
+GET http://localhost:3000/delivery-note/all?search_term=BL-001&priority=2&status=3&startDate=2026-11-01&endDate=2026-12-01&limit=10&offset=0
+Authorization: Bearer
+
+### Find all delivery note GROUP BY DATE avec filtre et pagination
+
+GET http://localhost:3000/delivery-note/group/by?startDate=2026-11-01&endDate=2026-12-01&limit=10&offset=0
+Authorization: Bearer
+
+### Find delivery note ALL BY DATE avec filtre et pagination
+
+GET http://localhost:3000/delivery-note/by/date?byDate=2026-11-01&limit=10&offset=0
+Authorization: Bearer
+
+### Find delivery note BY ID (client et lignes)
+
+GET http://localhost:3000/delivery-note/find/1
+Authorization: Bearer
+
+### Lignes (articles) d'un bon
+
+GET http://localhost:3000/delivery-note/1/lines
+Authorization: Bearer
+
+### Réception des bons par l'utilisateur connecté (404 si un bon n'existe pas)
+
+PATCH http://localhost:3000/delivery-note/receive
+Content-Type: application/json
+Authorization: Bearer
+
+{
+    "deliveryNoteIds": [1, 2]
+}

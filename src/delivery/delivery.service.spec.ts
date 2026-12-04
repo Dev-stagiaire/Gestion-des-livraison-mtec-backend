@@ -1,0 +1,292 @@
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { Brackets } from 'typeorm';
+import { DeliveryService } from './delivery.service';
+import { Delivery } from './entities/delivery.entity';
+import { Mission } from '../mission/entities/mission.entity';
+import { Driver } from '../drivers/entities/driver.entity';
+import { Customer } from '../customer/entities/customer.entity';
+import { DeliveryNote } from '../delivery-note/entities/delivery-note.entity';
+import { TimezoneService } from '../common/timezone.service';
+import { ReferentialsService } from '../referentials/referentials.service';
+import { REFERENTIAL } from '../referentials/referential-codes.const';
+import { refId, referentialsServiceMock } from '../referentials/testing/referentials.mock';
+
+const DELIVERY_STATUS = (code: string) => refId(REFERENTIAL.DELIVERY_STATUS, code);
+const PRIORITY = (code: string) => refId(REFERENTIAL.DELIVERY_PRIORITY, code);
+import { FilterDeliveryDto } from './dto/filter-delivery-dto';
+import { CreateDeliveryDto } from './dto/create-delivery.dto';
+
+// Point de livraison (Antananarivo) et un point à ~11 m
+const SITE = { latitude: -18.9086, longitude: 47.5255 };
+const NEAR = { latitude: -18.9087, longitude: 47.5255 };
+const FAR = { latitude: -18.92, longitude: 47.54 };
+
+const buildMission = (overrides: Partial<Mission> = {}): Mission =>
+  Object.assign(new Mission(), { id: 3, driverId: 12, date: '2026-12-03', isClosed: false, ...overrides });
+
+const buildDelivery = (overrides: Partial<Delivery> = {}): Delivery =>
+  Object.assign(new Delivery(), {
+    id: 21, missionId: 3, rank: 1, status: DELIVERY_STATUS('PLANNED'), isClosed: false,
+    recipientAddressLatitude: SITE.latitude, recipientAddressLongitude: SITE.longitude,
+    arrivedAt: null, closedAt: null, deliveryNoteId: null,
+    ...overrides,
+  });
+
+const createDto = (overrides: Partial<CreateDeliveryDto> = {}): CreateDeliveryDto =>
+  Object.assign(new CreateDeliveryDto(), {
+    customerId: 5, missionId: 3, recipientName: 'Jean', recipientPhone: '034',
+    recipientAddressLatitude: SITE.latitude, recipientAddressLongitude: SITE.longitude, Delivery_address: 'Analakely',
+    ...overrides,
+  });
+
+const buildQueryBuilder = (result: [Delivery[], number] = [[], 0]) => {
+  const qb: Record<string, jest.Mock> = {};
+  for (const method of ['leftJoinAndSelect', 'andWhere', 'orderBy', 'addOrderBy', 'take', 'skip', 'select', 'where']) {
+    qb[method] = jest.fn().mockReturnValue(qb);
+  }
+  qb.getManyAndCount = jest.fn().mockResolvedValue(result);
+  qb.getRawOne = jest.fn().mockResolvedValue({ max: 2 });
+  return qb;
+};
+
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+describe('DeliveryService', () => {
+  let service: DeliveryService;
+  let deliveries: {
+    create: jest.Mock; save: jest.Mock; findOne: jest.Mock; findOneBy: jest.Mock; softDelete: jest.Mock; createQueryBuilder: jest.Mock;
+  };
+  let missions: { findOneBy: jest.Mock };
+  let drivers: { findOneBy: jest.Mock };
+  let customers: { findOneBy: jest.Mock; existsBy: jest.Mock };
+  let notes: { update: jest.Mock };
+
+  beforeEach(async () => {
+    deliveries = {
+      create: jest.fn((data: Partial<Delivery>) => Object.assign(new Delivery(), data)),
+      save: jest.fn(async (d: Delivery) => ({ ...d, id: d.id ?? 21 })),
+      findOne: jest.fn(async () => buildDelivery()),
+      findOneBy: jest.fn().mockResolvedValue(null),
+      softDelete: jest.fn().mockResolvedValue({ affected: 1 }),
+      createQueryBuilder: jest.fn(),
+    };
+    missions = { findOneBy: jest.fn().mockResolvedValue(buildMission()) };
+    drivers = { findOneBy: jest.fn().mockResolvedValue(Object.assign(new Driver(), { id: 12, userId: 34 })) };
+    customers = {
+      findOneBy: jest.fn().mockResolvedValue(Object.assign(new Customer(), { id: 5 })),
+      existsBy: jest.fn().mockResolvedValue(true),
+    };
+    notes = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        DeliveryService,
+        { provide: TimezoneService, useValue: { getTimezone: jest.fn().mockResolvedValue('Indian/Antananarivo') } },
+        { provide: getRepositoryToken(Delivery), useValue: deliveries },
+        { provide: getRepositoryToken(Mission), useValue: missions },
+        { provide: getRepositoryToken(Driver), useValue: drivers },
+        { provide: getRepositoryToken(Customer), useValue: customers },
+        { provide: getRepositoryToken(DeliveryNote), useValue: notes },
+        { provide: ReferentialsService, useValue: referentialsServiceMock() },
+      ],
+    }).compile();
+
+    service = module.get(DeliveryService);
+  });
+
+  describe('getStatuses', () => {
+    it('should return the five delivery statuses of the referential', async () => {
+      expect((await service.getStatuses()).data.map((s) => s.code)).toEqual(['SUCCEEDED', 'IN_PROGRESS', 'PENDING', 'PLANNED', 'CONFIRMED']);
+    });
+  });
+
+  describe('create', () => {
+    it('should add the delivery at the end of the mission, planned, with a generated reference', async () => {
+      deliveries.createQueryBuilder.mockReturnValue(buildQueryBuilder());
+      await service.create(createDto());
+      expect(deliveries.save).toHaveBeenCalledWith(expect.objectContaining({
+        rank: 3,
+        status: DELIVERY_STATUS('PLANNED'),
+        priority: PRIORITY('NORMAL'),
+        date: '2026-12-03',
+        isClosed: false,
+        reference: expect.stringMatching(/^LIV-[0-9A-F]{8}$/),
+      }));
+    });
+
+    it('should start at rank 1 in an empty mission', async () => {
+      const qb = buildQueryBuilder();
+      qb.getRawOne.mockResolvedValue({ max: null });
+      deliveries.createQueryBuilder.mockReturnValue(qb);
+      await service.create(createDto({ priority: PRIORITY('URGENT'), date: '2026-12-04' }));
+      expect(deliveries.save).toHaveBeenCalledWith(expect.objectContaining({ rank: 1, priority: PRIORITY('URGENT'), date: '2026-12-04' }));
+    });
+
+    it('should refuse a priority that is not a value of DELIVERY_PRIORITY', async () => {
+      deliveries.createQueryBuilder.mockReturnValue(buildQueryBuilder());
+      await expect(service.create(createDto({ priority: DELIVERY_STATUS('PLANNED') }))).rejects.toBeInstanceOf(BadRequestException);
+      expect(deliveries.save).not.toHaveBeenCalled();
+    });
+
+    it('should throw NotFoundException for an unknown mission', async () => {
+      missions.findOneBy.mockResolvedValue(null);
+      await expect(service.create(createDto())).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('should throw ConflictException for a closed mission', async () => {
+      missions.findOneBy.mockResolvedValue(buildMission({ isClosed: true }));
+      await expect(service.create(createDto())).rejects.toBeInstanceOf(ConflictException);
+      expect(deliveries.save).not.toHaveBeenCalled();
+    });
+
+    it('should throw NotFoundException for an unknown customer', async () => {
+      customers.findOneBy.mockResolvedValue(null);
+      await expect(service.create(createDto())).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('filterDelivery', () => {
+    const filter = (overrides: Partial<FilterDeliveryDto> = {}) =>
+      Object.assign(new FilterDeliveryDto(), { limit: 10, offset: 0, ...overrides });
+
+    it('should search with escaped % and _', async () => {
+      const qb = buildQueryBuilder();
+      deliveries.createQueryBuilder.mockReturnValue(qb);
+      await service.filterDelivery(filter({ searchTerm: '10%_' }));
+      expect(qb.andWhere).toHaveBeenCalledWith(expect.any(Brackets), { searchTerm: '%10\\%\\_%' });
+    });
+
+    it('should filter by status and by the driver of the mission', async () => {
+      const qb = buildQueryBuilder();
+      deliveries.createQueryBuilder.mockReturnValue(qb);
+      await service.filterDelivery(filter({ statusId: 2, driverId: 12 }));
+      expect(qb.andWhere).toHaveBeenCalledWith('d.status = :statusId', { statusId: 2 });
+      expect(qb.andWhere).toHaveBeenCalledWith('m.driverId = :driverId', { driverId: 12 });
+    });
+
+    it('should turn the days into an inclusive range in the application time zone', async () => {
+      const qb = buildQueryBuilder();
+      deliveries.createQueryBuilder.mockReturnValue(qb);
+      await service.filterDelivery(filter({ startDate: '2026-12-03', endDate: '2026-12-03' }));
+      // Antananarivo = UTC+3 : le 3 décembre commence le 2 à 21 h UTC
+      expect(qb.andWhere).toHaveBeenCalledWith('d.date >= :rangeStart', { rangeStart: new Date('2026-12-02T21:00:00.000Z') });
+      expect(qb.andWhere).toHaveBeenCalledWith('d.date < :rangeEnd', { rangeEnd: new Date('2026-12-03T21:00:00.000Z') });
+    });
+
+    it('should return the page with its total', async () => {
+      deliveries.createQueryBuilder.mockReturnValue(buildQueryBuilder([[buildDelivery()], 1]));
+      await expect(service.filterDelivery(filter())).resolves.toEqual({ data: [expect.any(Delivery)], total: 1, limit: 10, offset: 0 });
+    });
+  });
+
+  describe('findOne', () => {
+    it('should throw NotFoundException', async () => {
+      deliveries.findOne.mockResolvedValue(null);
+      await expect(service.findOne(99)).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('update', () => {
+    it('should update an open delivery', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      await service.update(21, { recipientName: 'Marie', expectedArrivalTime: '2026-12-03T10:00:00Z' });
+      expect(deliveries.save).toHaveBeenCalledWith(expect.objectContaining({
+        recipientName: 'Marie', expectedArrivalTime: new Date('2026-12-03T10:00:00Z'),
+      }));
+    });
+
+    it('should throw ConflictException for a closed delivery', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ isClosed: true }));
+      await expect(service.update(21, { recipientName: 'x' })).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('should throw NotFoundException for an unknown customer', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      customers.existsBy.mockResolvedValue(false);
+      await expect(service.update(21, { customerId: 99 })).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('remove', () => {
+    it('should soft delete an open delivery', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      await service.remove(21);
+      expect(deliveries.softDelete).toHaveBeenCalledWith(21);
+    });
+
+    it('should refuse to delete a closed delivery', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ isClosed: true }));
+      await expect(service.remove(21)).rejects.toBeInstanceOf(ConflictException);
+      expect(deliveries.softDelete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('eventAtSite', () => {
+    const event = (overrides: Record<string, unknown> = {}) => ({ occurredAt: minutesAgo(1), ...NEAR, accuracy: 5, ...overrides });
+
+    it('should record the arrival inside the geofence and set the delivery in progress', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      const saved = await service.eventAtSite('arrival', 21, event(), 34);
+      expect(saved.status).toBe(DELIVERY_STATUS('IN_PROGRESS'));
+      expect(saved.arrivalDistance).toBeGreaterThan(0);
+      expect(saved.arrivalDistance).toBeLessThan(50);
+      expect(notes.update).not.toHaveBeenCalled();
+    });
+
+    it('should refuse a user who is not the driver of the mission', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      await expect(service.eventAtSite('arrival', 21, event(), 99)).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('should refuse an event in the future', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      await expect(service.eventAtSite('arrival', 21, event({ occurredAt: new Date(Date.now() + 3_600_000).toISOString() }), 34))
+        .rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('should refuse an arrival outside the geofence (422)', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      await expect(service.eventAtSite('arrival', 21, event(FAR), 34)).rejects.toBeInstanceOf(UnprocessableEntityException);
+    });
+
+    it('should refuse a second arrival', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ arrivedAt: new Date(minutesAgo(10)) }));
+      await expect(service.eventAtSite('arrival', 21, event(), 34)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('should refuse a closure without arrival', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      await expect(service.eventAtSite('closure', 21, event(), 34)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('should refuse a closure before the arrival', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ arrivedAt: new Date(minutesAgo(1)) }));
+      await expect(service.eventAtSite('closure', 21, event({ occurredAt: minutesAgo(10) }), 34)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('should close the delivery as succeeded and mark its note delivered', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ arrivedAt: new Date(minutesAgo(10)), deliveryNoteId: 40 }));
+      const saved = await service.eventAtSite('closure', 21, event(), 34);
+      expect(saved).toEqual(expect.objectContaining({ isClosed: true, status: DELIVERY_STATUS('SUCCEEDED') }));
+      expect(notes.update).toHaveBeenCalledWith(40, { status: refId(REFERENTIAL.DELIVERY_NOTE_STATUS, 'DELIVERED') });
+    });
+
+    it('should throw BadRequestException when the delivery has no coordinates', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ recipientAddressLatitude: null as unknown as number }));
+      await expect(service.eventAtSite('arrival', 21, event(), 34)).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('should throw NotFoundException for an unknown delivery', async () => {
+      await expect(service.eventAtSite('arrival', 99, event(), 34)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    // Comportement douteux (rapporté, non corrigé) : une mission clôturée accepte encore arrivée et clôture
+    it.failing('should refuse an event on a closed mission', async () => {
+      missions.findOneBy.mockResolvedValue(buildMission({ isClosed: true }));
+      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      await expect(service.eventAtSite('arrival', 21, event(), 34)).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+});

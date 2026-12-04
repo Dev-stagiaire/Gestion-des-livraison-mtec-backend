@@ -1,0 +1,19 @@
+### Statistiques du dashboard : KPIs, résultats et ponctualité des livraisons (vue vw_delivery_dashboard),
+### utilisation de la flotte (vue vw_vehicle_dashboard), incidents par type (vue vw_incident_dashboard) ; vues définies dans vueSql.sql
+### Filtres facultatifs, communs aux livraisons et aux incidents :
+###   startDate / endDate : jours inclus (AAAA-MM-JJ), sur la date prévue de la livraison (de la livraison concernée pour un incident)
+###   customerId : client de la livraison ; driverId : chauffeur de la mission
+### Réponse : { kpis: { total, pending, inProgress, succeeded },
+###             results: { total, completed, in_progress, late, failed } (chacun { count, percentage }),
+###             punctuality: { evaluated, onTime, late (chacun { count, percentage }), rate },
+###             fleet: { total, inService, available, immobilized (chacun { count, percentage }), usageRate },
+###             incidents: { total, types: [{ id, code, name, count, percentage }] } (tous les types INCIDENT_TYPE, 0 si aucun) }
+### fleet : statut actuel des véhicules, les filtres ne s'y appliquent pas (immobilized = en maintenance ou immobilisé)
+
+GET http://localhost:3000/dashboard?startDate=2026-11-01&endDate=2026-11-30&customerId=1&driverId=1
+Authorization: Bearer
+
+### Sans filtre : toutes les livraisons
+
+GET http://localhost:3000/dashboard
+Authorization: Bearer

@@ -29,8 +29,8 @@ export class PermissionsGuard implements CanActivate{
 
         // console.dir(user_);
 
-        const user_permissions = user_.role
-            .permissions
+        // Utilisateur sans rôle : aucune permission (403, au lieu d'une TypeError en 500)
+        const user_permissions = (user_.role?.permissions ?? [])
             .map(permission => permission.name.trim());
 
         return requiredPermissions.every(permission => user_permissions.includes(permission));

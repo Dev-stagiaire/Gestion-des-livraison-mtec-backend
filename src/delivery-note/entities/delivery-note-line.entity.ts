@@ -7,10 +7,14 @@ import { BaseEntity } from '../../base.entity';
 export class DeliveryNoteLine extends BaseEntity {
     @Index({ unique: true })
     @Column({ name: 'ebp_id' })
-    ebpId: string;                     
+    ebpId: string;    
+    
+    @Column({ name: "ebp_updated_at", type: "timestamptz"})
+    ebpUpdatedAt: Date;
 
-    @Column({ name: 'document_ebp_id' })
-    documentId: number;            
+    // Id EBP du document (même type que DeliveryNote.ebpId : chaîne)
+    @Column({ name: 'document_ebp_id', type: 'varchar' })
+    documentId: string;            
 
     @Column({ name: 'delivery_note_id' })   
     deliveryNoteId: number;

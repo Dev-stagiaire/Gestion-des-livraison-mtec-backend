@@ -20,7 +20,7 @@ export class AppController {
   ) {}
 
   @Public()
-  @Get()
+  @Get('/hello-world')
   getHello(): string {
     return this.appService.getHello();
   }

@@ -37,15 +37,9 @@ export class UserController {
 
   @RequiredPermission("READ_USER")
   @Get("/find/all")
-  async findAll(@Query() queryDto: QueryDto) {
-    return await this.userService.findAll(queryDto);
+  async findAll(@Query() filterUserDto: FilterUserDto) {
+    return await this.userService.filterUsers(filterUserDto);
 
-  }
-
-  @RequiredPermission("READ_USER")
-  @Get("/find/search")
-  async search(@Query() queryDto: QueryDto) {
-    return await this.userService.search(queryDto);
   }
 
   @RequiredPermission("READ_USER")

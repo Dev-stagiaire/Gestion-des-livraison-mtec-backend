@@ -1,0 +1,91 @@
+### Allumer la synchronisation de l'import EBP
+
+GET http://localhost:3000/delivery-note/sync/start
+
+### Run l'import
+
+GET http://localhost:3000/delivery-note/sync/run
+
+### Stop la synchronisation
+
+GET http://localhost:3000/delivery-note/sync/stop
+
+### Find all delivery note avec filtre et pagination
+
+GET http://localhost:3000/delivery-note/all
+Content-Type: application/json
+Authorization: Bearer 
+
+{
+    "search_term": "BL-001",
+    "priority": 1,
+    "status": 0,
+    "startDate": "2026-11-01",
+    "endDate": "2026-12-01",
+    "limit": 10,
+    "offset": 0
+}
+
+### Find all delivery note GROUP BY DATE avec filtre et pagination
+
+GET http://localhost:3000/delivery-note/group/by
+Content-Type: application/json
+Authorization: Bearer 
+
+{
+    "startDate": "2026-11-01",
+    "endDate": "2026-12-01",
+    "limit": 10,
+    "offset": 0
+}
+
+### Find delivery note ALL BY DATE avec filtre et pagination
+
+GET http://localhost:3000/delivery-note/by/date
+Content-Type: application/json
+Authorization: Bearer 
+
+{
+    "byDate": "2026-11-01",
+    "limit": 10,
+    "offset": 0
+}
+
+### Find delivery note BY ID 
+
+GET http://localhost:3000/delivery-note/find/1
+Content-Type: application/json
+Authorization: Bearer 
+
+
+### Receive delivery note selected 
+
+GET http://localhost:3000/delivery-note/receive
+Content-Type: application/json
+Authorization: Bearer 
+
+{
+  "deliveryNoteIds": [1, 2, 3],
+  "isReceived": true,
+  "receivedAt": "2026-11-24T08:30:00.000Z",
+  "receivedBy": 1
+}
+
+
+### Livrer les delivery note selected 
+
+Post http://localhost:3000/delivery-note/deliver
+
+Content-Type: application/json
+Authorization: Bearer 
+
+[
+  { "deliveryNoteId": 1, "missionId": 1, "priority": 1, "rank": 1 },
+  { "deliveryNoteId": 2, "missionId": 1, "priority": 0, "rank": 2 },
+  { "deliveryNoteId": 3, "missionId": 1, "priority": 0, "rank": 3 }
+]
+
+
+
+
+

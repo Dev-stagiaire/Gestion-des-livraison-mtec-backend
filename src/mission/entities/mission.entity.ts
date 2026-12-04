@@ -1,12 +1,19 @@
-import { Column, JoinColumn, ManyToOne } from "typeorm";
+import { Column, Entity, JoinColumn, ManyToOne, OneToMany } from "typeorm";
 import { BaseEntity } from "../../base.entity";
 import { Driver } from "../../drivers/entities/driver.entity";
 import { Vehicle } from "../../vehicle/entities/vehicule.entity";
-import { MissionStatus } from "./mission-status.entity";
+import { ReferentialValues } from "../../referentials/entities/referential-values.entity";
+import { Delivery } from "../../delivery/entities/delivery.entity";
 
+@Entity("mission")
 export class Mission extends BaseEntity{
 
-   
+  @Column({ name: 'reference'})
+  reference: string; 
+
+  @Column({ name: 'driver_id'})
+  driverId: number;
+
   @ManyToOne(() => Driver, { nullable: false, onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'driver_id' })
   driver: Driver;
@@ -14,22 +21,45 @@ export class Mission extends BaseEntity{
   @ManyToOne(() => Vehicle, { nullable: false, onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'vehicle_id' })
   vehicle: Vehicle;
+
+  @Column({ name: 'vehicle_id' })
+  vehicleId: number;
  
   @Column({ type: 'date' })
   date: Date;
 
-  @Column({ name: 'planned_departure_time', type: 'datetime', nullable: true })
+  @Column({ name: 'planned_departure_time', type: 'timestamptz', nullable: true })
   plannedDepartureTime: Date | null;
  
-  @Column({ name: 'departure_time', type: 'datetime', nullable: true })
+  @Column({ name: 'departure_time', type: 'timestamptz', nullable: true })
   departureTime: Date | null;
+
+  @Column({ name: 'departure_latitude', type: 'double precision', nullable: true })
+  departureLatitude: number;
+
+  @Column({ name: 'departure_longitude', type: 'double precision', nullable: true })
+  departureLongitude: number;
  
-  @Column({ name: 'return_time', type: 'datetime', nullable: true })
+  @Column({ name: 'return_time', type: 'timestamp', nullable: true })
   returnTime: Date | null;
+
+  @Column({ name: 'return_latitude', type: 'double precision', nullable: true })
+  returnLatitude: number;
+
+  @Column({ name: 'return_longitude', type: 'double precision', nullable: true })
+  returnLongitude: number;
  
-  @ManyToOne(() => MissionStatus, { nullable: false})
-  @JoinColumn({ name: 'status_id'})
-  status: MissionStatus;
+  // Statut : valeur du référentiel MISSION_STATUS (colonne mission_status_id : status_id est l'ancienne)
+  @Column({ name: 'mission_status_id', nullable: true })
+  statusId: number;
+
+  @ManyToOne(() => ReferentialValues)
+  @JoinColumn({ name: 'mission_status_id'})
+  status: ReferentialValues;
+
+  /** @deprecated id de l'ancienne table mission_status, recopié dans mission_status_id au démarrage ; colonne à supprimer */
+  @Column({ name: 'status_id', type: 'int', nullable: true, select: false })
+  legacyStatusId?: number | null;
  
   @Column({ name: 'estimated_distance_km', type: 'float', default: 0 })
   estimatedDistanceKm: number;
@@ -58,4 +88,16 @@ export class Mission extends BaseEntity{
  
   @Column({ name: 'is_accepted', type: 'boolean', default: false })
   isAccepted: boolean;
+
+  @Column({ name: 'accepted_at', type: 'timestamptz', nullable: true})
+  acceptedAt: Date;
+
+  @Column({ name: 'is_closed', default: false })
+  isClosed: boolean;
+
+  @Column({ name: 'is_closed_at', type:'timestamp', nullable: true })
+  closedAt: Date;
+
+  @OneToMany(() => Delivery, delivery => delivery.mission)
+  deliveries: Delivery[];
 }

@@ -1,0 +1,62 @@
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common';
+import { DeliveryService } from './delivery.service';
+import { CreateDeliveryDto } from './dto/create-delivery.dto';
+import { UpdateDeliveryDto } from './dto/update-delivery.dto';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { FilterDeliveryDto } from './dto/filter-delivery-dto';
+import { DeliveryEventDto } from './dto/delivery-event.dto';
+import { RequiredPermission } from '../common/decorators/required.permission.decorator';
+
+// Chemins de Http/DeliveryRequest.http
+@Controller('delivery')
+export class DeliveryController {
+  constructor(
+    private readonly deliveryService: DeliveryService,
+  ) {}
+
+  @RequiredPermission('CREATE_DELIVERY')
+  @Post('create')
+  async create(@Body() createDeliveryDto: CreateDeliveryDto) {
+    return await this.deliveryService.create(createDeliveryDto);
+  }
+
+  // Une seule route GET all (il y en avait deux : la première, sans filtre, l'emportait)
+  @Get('all')
+  async filterDelivery(@Query() filterDeliveryDto: FilterDeliveryDto) {
+    return await this.deliveryService.filterDelivery(filterDeliveryDto);
+  }
+
+  @Get('status')
+  getStatuses() {
+    return this.deliveryService.getStatuses();
+  }
+
+  @Get('find/:id')
+  async findOne(@Param('id', ParseIntPipe) id: number) {
+    return await this.deliveryService.findOne(id);
+  }
+
+  // Exigeait UPDATE_PERMISSION (permission de gestion des permissions)
+  @RequiredPermission('UPDATE_DELIVERY')
+  @Patch('update/:id')
+  async update(@Param('id', ParseIntPipe) id: number, @Body() updateDeliveryDto: UpdateDeliveryDto) {
+    return await this.deliveryService.update(id, updateDeliveryDto);
+  }
+
+  @RequiredPermission('DELETE_DELIVERY')
+  @Delete(':id')
+  async remove(@Param('id', ParseIntPipe) id: number) {
+    return await this.deliveryService.remove(id);
+  }
+
+  // Seul le chauffeur de la mission peut déclarer l'arrivée et la clôture (contrôlé par le service)
+  @Post('arrive-at/:id')
+  async arriveAtSite(@Param('id', ParseIntPipe) deliveryId: number, @Body() deliveryEventDto: DeliveryEventDto, @CurrentUser() user: { sub: number}){
+      return await this.deliveryService.eventAtSite('arrival', deliveryId, deliveryEventDto, user.sub);
+  }
+
+  @Post('close/:id')
+  async closeDelivery(@Param('id', ParseIntPipe) deliveryId: number, @Body() deliveryEventDto: DeliveryEventDto, @CurrentUser() user: { sub: number}){
+    return await this.deliveryService.eventAtSite('closure', deliveryId, deliveryEventDto, user.sub);
+  }
+}

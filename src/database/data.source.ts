@@ -2,6 +2,8 @@ import { DataSource, DataSourceOptions } from 'typeorm';
 import { User } from '../user/entities/user.entity';
 import { Role } from '../role/entities/role.entity';
 import { Permission } from '../permission/entities/permission.entity';
+import { Referential } from '../referentials/entities/referential.entity';
+import { ReferentialValues } from '../referentials/entities/referential-values.entity';
 import { SeederOptions } from 'typeorm-extension';
 
 const options: DataSourceOptions & SeederOptions = ({
@@ -15,7 +17,9 @@ const options: DataSourceOptions & SeederOptions = ({
     User,
     Role,
     Permission,
-  ], 
+    Referential,
+    ReferentialValues,
+  ],
   seeds: [
     'src/database/seeds/*.seed.ts',
   ],
