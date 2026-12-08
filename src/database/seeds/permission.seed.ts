@@ -36,6 +36,11 @@ export default class PermissionSeed implements Seeder{
             'CREATE_DELIVERY',
             'UPDATE_DELIVERY',
             'DELETE_DELIVERY',
+
+            // Utilisées par HeadOfficeController (@RequiredPermission)
+            'CREATE_HEAD_OFFICE',
+            'UPDATE_HEAD_OFFICE',
+            'DELETE_HEAD_OFFICE',
         ];
 
         let permissions_saved = await generic.createAfterCheck(dataSource, Permission, 'name', permissions);

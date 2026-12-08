@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { randomUUID } from 'crypto';
 import { CreateMissionDto } from './dto/create-mission.dto';
 import { UpdateMissionDto } from './dto/update-mission.dto';
-import { Between, Brackets, DataSource, EntityManager, FindOptionsWhere, In, MoreThanOrEqual, Repository } from 'typeorm';
+import { Between, Brackets, DataSource, EntityManager, FindOptionsWhere, In, MoreThan, MoreThanOrEqual, Repository, SelectQueryBuilder } from 'typeorm';
 import { Driver } from '../drivers/entities/driver.entity';
 import { containsPattern } from '../common/utils/like.util';
 import { Mission } from './entities/mission.entity';
@@ -21,6 +21,10 @@ import { DELIVERY_NOTE_STATUS_CODE, DELIVERY_STATUS_CODE, MISSION_STATUS_CODE, R
 import { CapacityPlan, MissionLoad, VehicleCapacity, fillRate, planDeliveryNotes, sumLoad } from './utils/mission-capacity';
 import { DeliveryEventDto } from '../delivery/dto/delivery-event.dto';
 import { distanceInMeters } from '../common/utils/harversine';
+import { ScopeService } from '../auth/access/scope.service';
+import { Scope } from '../auth/access/scope.types';
+import { DeliveryService } from '../delivery/delivery.service';
+import { Route } from './entities/route.entity';
 
 @Injectable()
 export class MissionService {
@@ -32,6 +36,8 @@ export class MissionService {
         @InjectRepository(Delivery)
         private readonly deliveryRepositry: Repository<Delivery>,
 
+        private readonly deliveryService: DeliveryService,
+
         @InjectRepository(MissionValidation)
         private readonly missionValidationRepository: Repository<MissionValidation>,
 
@@ -42,6 +48,8 @@ export class MissionService {
         private readonly dataSource: DataSource,
 
         private readonly referentialsService: ReferentialsService,
+
+        private readonly scopeService: ScopeService,
   ){}
 
   private readonly logger = new Logger(MissionService.name);
@@ -57,35 +65,110 @@ export class MissionService {
    * plannedDepartureTime (HH:MM) est l'heure locale du jour de la mission dans le fuseau de l'application.
    */
   async create(createMissionDto: CreateMissionDto) {
-      await this.assertDriverAndVehicle(createMissionDto.driverId, createMissionDto.vehicleId);
+      // Données de la demande (pas de donnée sensible) : retrouvées dans le journal en cas d'échec
+      const context = `chauffeur ${createMissionDto.driverId}, véhicule ${createMissionDto.vehicleId}, date ${createMissionDto.date}`
+          + `, départ prévu ${createMissionDto.plannedDepartureTime ?? '-'}`
+          + `, départ (${createMissionDto.departureLatitude}, ${createMissionDto.departureLongitude})`
+          + `, retour (${createMissionDto.returnLatitude}, ${createMissionDto.returnLongitude})`;
+      this.logger.log(`Création de mission : ${context}`);
 
-      // Une mission créée est « PLANNED »
-      const statusId = await this.referentialsService.getValueId(REFERENTIAL.MISSION_STATUS, MISSION_STATUS_CODE.PLANNED);
+      try {
+          await this.assertDriverAndVehicle(createMissionDto.driverId, createMissionDto.vehicleId);
 
-      const saved = await this.missionRepositry.save(this.missionRepositry.create({
-          reference: `MIS-${createMissionDto.date.replace(/-/g, '')}-${randomUUID().slice(0, 6).toUpperCase()}`,
-          driverId: createMissionDto.driverId,
-          vehicleId: createMissionDto.vehicleId,
-          date: createMissionDto.date as unknown as Date,
-          plannedDepartureTime: await this.localDateTime(createMissionDto.date, createMissionDto.plannedDepartureTime),
-          observation: createMissionDto.observation ?? null,
-          statusId,
-          isAccepted: false,
-          isClosed: false,
-      }));
-      return await this.findOne(saved.id);
+          // Bons sélectionnés : seuls ceux au statut « Reçu » donnent une livraison (les autres sont ignorés), ordre de la sélection
+          const noteIds = createMissionDto.deliveryNoteIds ?? [];
+          const receivedNoteId = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_NOTE_STATUS, DELIVERY_NOTE_STATUS_CODE.RECEIVED);
+          const found = noteIds.length
+              ? await this.dataSource.getRepository(DeliveryNote).find({ where: { id: In(noteIds), status: receivedNoteId }, relations: { customer: true } })
+              : [];
+          const notes = noteIds.map((id) => found.find((note) => note.id === id)).filter((note): note is DeliveryNote => note !== undefined);
+
+          // Contrôles avant toute création (deliveryService.create n'est pas dans une transaction) : coordonnées et place du véhicule
+          const withoutPosition = notes.filter((note) => this.notePosition(note) === null);
+          if (withoutPosition.length) {
+              throw new UnprocessableEntityException(
+                  `Delivery notes without GPS coordinates: ${withoutPosition.map((note) => note.id).join(', ')}`,
+              );
+          }
+          const vehicle = await this.dataSource.getRepository(Vehicle).findOneBy({ id: createMissionDto.vehicleId });
+          const plan = planDeliveryNotes(
+              notes.map((note) => ({ id: note.id, weight: note.totalWeight, volume: note.totalVolume })),
+              this.vehicleCapacity(vehicle),
+              { weight: 0, volume: 0 },
+          );
+          if (plan.rejectedIds.length) {
+              throw this.capacityException(plan, 'Pas assez de place dans le véhicule pour tous les bons sélectionnés');
+          }
+
+          // Une mission créée est « PLANNED »
+          const statusId = await this.referentialsService.getValueId(REFERENTIAL.MISSION_STATUS, MISSION_STATUS_CODE.PLANNED);
+
+          const saved = await this.missionRepositry.save(this.missionRepositry.create({
+              reference: `MIS-${createMissionDto.date.replace(/-/g, '')}-${randomUUID().slice(0, 6).toUpperCase()}`,
+              driverId: createMissionDto.driverId,
+              vehicleId: createMissionDto.vehicleId,
+              date: createMissionDto.date as unknown as Date,
+              plannedDepartureTime: await this.localDateTime(createMissionDto.date, createMissionDto.plannedDepartureTime),
+              observation: createMissionDto.observation ?? null,
+              departureLatitude: createMissionDto.departureLatitude,
+              departureLongitude: createMissionDto.departureLongitude,
+              returnLatitude: createMissionDto.returnLatitude,
+              returnLongitude: createMissionDto.returnLongitude,
+              statusId,
+              isAccepted: false,
+              isClosed: false,
+          }));
+          this.logger.log(`Mission ${saved.reference} créée (id ${saved.id})`);
+
+          // Une livraison par bon reçu : destinataire et adresse du bon, ceux du client seulement s'ils sont null.
+          // Chaque bon passe à « Planifié » dès que sa livraison est créée (une erreur plus loin ne le laisse pas « Reçu »)
+          const plannedNoteId = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_NOTE_STATUS, DELIVERY_NOTE_STATUS_CODE.PLANNED);
+          for (const note of notes) {
+              const position = this.notePosition(note) as { latitude: number; longitude: number };
+              await this.deliveryService.create({
+                  missionId: saved.id,
+                  deliveryNoteId: note.id,
+                  customerId: note.customerId,
+                  priority: note.priority ?? undefined,
+                  recipientName: note.deliveryContact_Name ?? note.customer?.name ?? '',
+                  recipientPhone: note.deliveryContact_Phone ?? note.customer?.phone ?? '',
+                  recipientAddressLatitude: position.latitude,
+                  recipientAddressLongitude: position.longitude,
+                  Delivery_address: note.deliveryAddress,
+              });
+              await this.dataSource.getRepository(DeliveryNote).update({ id: note.id }, { status: plannedNoteId });
+          }
+
+          if (notes.length) {
+              // Poids et taux de remplissage de la mission recalculés
+              await this.refreshMissionLoad(this.dataSource.manager, Object.assign(saved, { vehicle }));
+              this.logger.log(`Mission ${saved.reference} : ${notes.length} livraison(s) créée(s) depuis les bons ${notes.map((note) => note.id).join(', ')}`);
+          }
+
+          return await this.findOne(saved.id);
+      } catch (error) {
+          // Erreur journalisée puis relancée : la réponse de l'API ne change pas
+          this.logger.error(`Échec de la création de mission (${context}) : ${(error as Error).message}`, (error as Error).stack);
+          throw error;
+      }
   }
 
-  async filterMissions(filterMissionDto: FilterMissionDto) {
+  /** Visibilité (ScopeService) : chauffeur → ses missions ; client → missions contenant au moins une de ses livraisons. */
+  async filterMissions(filterMissionDto: FilterMissionDto, userId: number) {
+
+      const scope = await this.scopeService.getScope(userId);
 
       const searchTerm = filterMissionDto.searchTerm?.trim();
-      const { statusId, driverId, startDate, endDate, isClosed, limit, offset } = filterMissionDto;
+      const { statusId, statusIds, driverId, startDate, endDate, isClosed, limit, offset } = filterMissionDto;
 
       // Relations : chauffeur, véhicule, statut (le véhicule était joint sans être sélectionné)
       const baseQuery = this.missionRepositry.createQueryBuilder('m')
                                                 .leftJoinAndSelect('m.driver', 'd')
                                                 .leftJoinAndSelect('m.vehicle', 'v')
                                                 .leftJoinAndSelect('m.status', 's');
+
+      // Visibilité d'abord (andWhere) : les OR de la recherche restent dans leur Brackets
+      this.applyMissionScope(baseQuery, scope);
 
       if (searchTerm) {
           // d.license_deliver et v.type n'existent pas (erreur SQL)
@@ -106,6 +189,10 @@ export class MissionService {
 
       if(statusId){
           baseQuery.andWhere('s.id = :statusId', {statusId});
+      }
+
+      if (statusIds?.length) {
+          baseQuery.andWhere('m.statusId IN (:...statusIds)', {statusIds});
       }
 
       if (driverId) {
@@ -140,17 +227,46 @@ export class MissionService {
       }
   }
 
-  async findOne(id: number) {
+  /**
+   * userId : compte connecté (routes de lecture), mission hors de sa visibilité : 404.
+   * Sans userId : appels internes (après création, modification…), sans restriction.
+   */
+  async findOne(id: number, userId?: number) {
+      const scope = userId !== undefined ? await this.scopeService.getScope(userId) : undefined;
+      if (scope && !(await this.isVisible(id, scope))) {
+        throw new NotFoundException(`Mission ${id} not found`);
+      }
+
       const mission = await this.missionRepositry.findOne({
           where: {id: id},
-          relations: { driver: { user: true }, vehicle: true, status: true },
+          // routes : tronçons de la tournée (départ -> livraison 1 -> livraison 2 ...), dans l'ordre des rangs (DeliveryService.createRoute)
+          relations: { driver: { user: true }, vehicle: true, status: true, routes: { delivery: true } },
+          order: { routes: { delivery: { rank: 'ASC' } } },
       });
 
       if (!mission) {
         throw new NotFoundException(`Mission ${id} not found`);
       }
 
+      // Tronçons des livraisons supprimées (delivery non chargée) : hors tournée et hors estimations
+      mission.routes = (mission.routes ?? []).filter((route) => route.delivery);
+      await this.applyEstimations(mission);
       return this.withoutSecrets(mission);
+  }
+
+  /**
+   * Missions du chauffeur du compte connecté (application mobile), les plus récentes d'abord, avec véhicule, statut
+   * et livraisons dans l'ordre de passage. userId : id du jeton, pas l'id de la fiche chauffeur (mission.driverId).
+   */
+  async getMissionsAssignToDriver(userId: number){
+
+        const [missions, count] = await this.missionRepositry.findAndCount({
+            where: { driver: { userId } },
+            relations: { driver: true, vehicle: true, status: true, deliveries: true },
+            order: { date: 'DESC', id: 'DESC', deliveries: { rank: 'ASC' } },
+        });
+
+        return { data: missions, count };
   }
 
   /** 409 si la mission est clôturée. */
@@ -195,11 +311,13 @@ export class MissionService {
     await this.missionRepositry.softDelete(id);
   }
 
-  async getMissionDeliveries(id: number){
-        await this.findOne(id);
+  /** Livraisons de la mission (404 hors visibilité) ; client : seulement les siennes. */
+  async getMissionDeliveries(id: number, userId: number){
+        const scope = await this.scopeService.getScope(userId);
+        await this.findOne(id, userId);
 
         const [deliveries, total] = await this.deliveryRepositry.findAndCount({
-            where: { missionId: id },
+            where: scope.type === 'customer' ? { missionId: id, customerId: scope.customerId } : { missionId: id },
             relations: { deliveryNote: true, customer: true },
             order: { rank: 'ASC'}
         });
@@ -302,6 +420,29 @@ export class MissionService {
   }
 
   /** Le mot de passe (hash) et l'OTP du compte du chauffeur ne sortent jamais de l'API. */
+  /**
+   * Estimations de la mission depuis ses tronçons (départ -> livraison 1 -> livraison 2 ...) : somme des distances (km) et des durées (min) ;
+   * carburant selon la consommation du véhicule en L/100 km (texte, virgule acceptée), 0 si elle est vide ou illisible.
+   * Enregistrées si elles ont changé, pour la liste des missions.
+   */
+  private async applyEstimations(mission: Mission): Promise<void> {
+        const routes = mission.routes ?? [];
+        const distanceKm = routes.reduce((total, route) => total + route.distance, 0) / 1000;
+        const durationMin = routes.reduce((total, route) => total + route.duration, 0) / 60;
+        const consumption = Number.parseFloat(String(mission.vehicle?.consommation ?? '').replace(',', '.'));
+        const estimations = {
+            estimatedDistanceKm: Math.round(distanceKm * 10) / 10,
+            estimatedDurationMin: Math.round(durationMin),
+            estimatedFuelL: Number.isFinite(consumption) ? Math.round(distanceKm * consumption / 10) / 10 : 0,
+        };
+        if (estimations.estimatedDistanceKm !== mission.estimatedDistanceKm
+            || estimations.estimatedDurationMin !== mission.estimatedDurationMin
+            || estimations.estimatedFuelL !== mission.estimatedFuelL) {
+            await this.missionRepositry.update(mission.id, estimations);
+        }
+        Object.assign(mission, estimations);
+  }
+
   private withoutSecrets(mission: Mission): Mission {
         if (mission.driver?.user) {
             const { password, otp_token, ...user } = mission.driver.user;
@@ -310,11 +451,32 @@ export class MissionService {
         return mission;
   }
 
+  //   ------------------------ Visibilité (ScopeService) ------------------------------
+
+  /** Chauffeur : ses missions ; client : missions contenant au moins une de ses livraisons ; all : aucune restriction. */
+  private applyMissionScope(query: SelectQueryBuilder<Mission>, scope: Scope) {
+        if (scope.type === 'driver') {
+            query.andWhere('m.driverId = :scopeDriverId', { scopeDriverId: scope.driverId });
+        }
+        if (scope.type === 'customer') {
+            query.andWhere(
+                'EXISTS (SELECT 1 FROM delivery sd WHERE sd.mission_id = m.id AND sd.customer_id = :scopeCustomerId AND sd.deleted_at IS NULL)',
+                { scopeCustomerId: scope.customerId },
+            );
+        }
+  }
+
+  private async isVisible(missionId: number, scope: Scope): Promise<boolean> {
+        const query = this.missionRepositry.createQueryBuilder('m').where('m.id = :missionId', { missionId });
+        this.applyMissionScope(query, scope);
+        return (await query.getCount()) > 0;
+  }
+
   //   ------------------------ Validation mission ------------------------------
 
   /** Validations d'une mission (plan de livraison, clôture), de la plus récente à la plus ancienne. */
-  async getMissionValidations(missionId: number){
-        await this.findOne(missionId);
+  async getMissionValidations(missionId: number, userId: number){
+        await this.findOne(missionId, userId);
         const [data, total] = await this.missionValidationRepository.findAndCount({
             where: { missionId },
             relations: { validatedByUser: true },
@@ -446,6 +608,12 @@ export class MissionService {
 
             if (mission.departureTime) throw new ConflictException('departure already recorded');
 
+            // Départ seulement après la validation du planning (PATCH /mission/:id/validate/planing), quelle que soit sa date
+            const planValidated = await this.missionValidationRepository.existsBy({ missionId, type: 'delivery_plan' });
+            if (!planValidated) {
+                throw new ConflictException(`La mission ${mission.reference} ne peut pas démarrer tant que son planning n'est pas validé`);
+            }
+
             const distance = distanceInMeters(
                 { latitude: mission.departureLatitude, longitude: mission.departureLongitude },
                 { latitude: deliveryEventDto.latitude, longitude: deliveryEventDto.longitude },
@@ -567,6 +735,80 @@ export class MissionService {
   }
 
   /**
+   * Recalcul des tronçons de la tournée depuis les données en base (départ de la mission, coordonnées et rangs
+   * des livraisons) : anciens tronçons supprimés (y compris ceux des livraisons supprimées), puis départ -> livraison 1
+   * -> livraison 2 ... (DeliveryService.createRoute). Un échec du service routing est journalisé, le calcul continue.
+   * Renvoie la mission, avec ses estimations recalculées (findOne). 404 mission introuvable, 409 mission clôturée.
+   */
+  async recalculateRoutes(missionId: number) {
+
+        const mission = await this.missionRepositry.findOneBy({ id: missionId });
+        if (!mission) throw new NotFoundException(`Mission ${missionId} not found`);
+        if (mission.isClosed) throw new ConflictException(`Mission ${missionId} is closed`);
+
+        await this.dataSource.manager.delete(Route, { missionId });
+        const deliveries = await this.deliveryRepositry.find({ where: { missionId }, order: { rank: 'ASC' } });
+        for (const delivery of deliveries) {
+            try {
+                await this.deliveryService.createRoute(mission, delivery);
+            } catch (error) {
+                this.logger.error(`Itinéraire non calculé pour la livraison ${delivery.id} (mission ${missionId}) : ${(error as Error).message}`, (error as Error).stack);
+            }
+        }
+        this.logger.log(`Mission ${missionId} : itinéraires recalculés pour ${deliveries.length} livraison(s)`);
+
+        return await this.findOne(missionId);
+  }
+
+  /**
+   * Abandon d'une livraison de la mission : son bon de livraison redevient « reçu » (à planifier de nouveau),
+   * la livraison est supprimée (suppression douce) avec son tronçon, les suivantes avancent d'un rang et la charge
+   * est recalculée. Puis le tronçon de la livraison qui la suivait repart de la précédente (ou du départ de la mission).
+   * 409 si la mission ou la livraison est clôturée ; 404 si la livraison n'est pas dans la mission.
+   */
+  async abandonDelivery(missionId: number, deliveryId: number) {
+
+        const context = `mission ${missionId}, livraison ${deliveryId}`;
+        const { mission, next } = await this.dataSource.transaction(async (manager) => {
+
+            const mission = await this.lockOpenMission(manager, missionId);
+
+            const delivery = await manager.findOneBy(Delivery, { id: deliveryId, missionId });
+            if (!delivery) throw new NotFoundException(`Delivery ${deliveryId} not found in mission ${missionId}`);
+            if (delivery.isClosed) throw new ConflictException(`Delivery ${deliveryId} is closed`);
+
+            if (delivery.deliveryNoteId) {
+                const receivedNoteId = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_NOTE_STATUS, DELIVERY_NOTE_STATUS_CODE.RECEIVED);
+                await manager.update(DeliveryNote, { id: delivery.deliveryNoteId }, { status: receivedNoteId });
+            }
+
+            // La livraison suivante prend son rang : son tronçon (depuis la livraison abandonnée) est à recalculer
+            const next = await manager.findOneBy(Delivery, { missionId, rank: delivery.rank + 1 });
+            await manager.delete(Route, { deliveryId: In(next ? [deliveryId, next.id] : [deliveryId]) });
+            await manager.softDelete(Delivery, deliveryId);
+            await manager.decrement(Delivery, { missionId, rank: MoreThan(delivery.rank) }, 'rank', 1);
+            await this.refreshMissionLoad(manager, mission);
+
+            return { mission, next: next ? Object.assign(next, { rank: delivery.rank }) : null };
+        }).catch((error: unknown) => {
+            this.logger.error(`Échec de l'abandon de la livraison (${context}) : ${(error as Error).message}`, (error as Error).stack);
+            throw error;
+        });
+        this.logger.log(`Livraison abandonnée : ${context}`);
+
+        // Après validation : une erreur de calcul du tronçon est journalisée sans faire échouer l'abandon
+        if (next) {
+            try {
+                await this.deliveryService.createRoute(mission, next);
+            } catch (error) {
+                this.logger.error(`Itinéraire non calculé pour la livraison ${next.id} (${context}) : ${(error as Error).message}`, (error as Error).stack);
+            }
+        }
+
+        return await this.findOne(missionId);
+  }
+
+  /**
    * Ajoute les bons de livraison sélectionnés à la mission : une livraison par bon, en fin de tournée.
    * Poids et volume : totalWeight / totalVolume des bons ; place restante : payload_capacity / cargo_volume
    * du véhicule moins les bons déjà dans la mission.
@@ -575,7 +817,10 @@ export class MissionService {
    */
   async addDeliveryNote(missionId: number, deliveryNoteIds: number[]) {
 
-        return await this.dataSource.transaction(async (manager) => {
+        const context = `mission ${missionId}, bons ${deliveryNoteIds.join(', ')}`;
+        this.logger.log(`Ajout de bons de livraison : ${context}`);
+
+        const result = await this.dataSource.transaction(async (manager) => {
 
             const mission = await this.lockOpenMission(manager, missionId);
 
@@ -617,12 +862,14 @@ export class MissionService {
 
             const plannedDeliveryId = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.PLANNED);
             const plannedNoteId = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_NOTE_STATUS, DELIVERY_NOTE_STATUS_CODE.PLANNED);
+            // Bons abandonnés : leur livraison est réutilisée (même id, même référence)
+            const reused = await this.deliveryService.restoreAbandoned(manager, deliveryNoteIds);
             let rank = await this.lastRank(manager, missionId);
             const deliveries = notes.map((note) => {
                 const position = this.notePosition(note) as { latitude: number; longitude: number };
                 rank++;
                 return manager.create(Delivery, {
-                    reference: `LIV-${note.documentNumber}`,
+                    ...(reused.has(note.id) ? { id: reused.get(note.id) } : { reference: `LIV-${note.documentNumber}` }),
                     customerId: note.customerId,
                     deliveryNoteId: note.id,
                     missionId,
@@ -651,7 +898,28 @@ export class MissionService {
                 totalVolumeM3: load.volume,
                 fillRate: fillRate(load, capacity),
             };
+        }).catch((error: unknown) => {
+            // Erreur journalisée puis relancée : la réponse de l'API ne change pas
+            this.logger.error(`Échec de l'ajout de bons de livraison (${context}) : ${(error as Error).message}`, (error as Error).stack);
+            throw error;
         });
+        this.logger.log(`Mission ${missionId} : ${result.total} livraison(s) créée(s) depuis les bons ${deliveryNoteIds.join(', ')}`);
+
+        // Après validation de la transaction : tronçon de chaque livraison, dans l'ordre des rangs (DeliveryService.createRoute ;
+        // sans itinéraire si le service routing échoue, les livraisons restent)
+        const mission = await this.missionRepositry.findOneBy({ id: missionId });
+        if (mission) {
+            for (const delivery of result.data) {
+                // Bons déjà ajoutés (transaction validée) : une erreur ici est journalisée sans faire échouer la requête
+                try {
+                    await this.deliveryService.createRoute(mission, delivery);
+                } catch (error) {
+                    this.logger.error(`Itinéraire non calculé pour la livraison ${delivery.id} (mission ${missionId}) : ${(error as Error).message}`, (error as Error).stack);
+                }
+            }
+        }
+
+        return result;
   }
 
   /** Mission verrouillée (FOR UPDATE) jusqu'à la fin de la transaction, avec son véhicule ; 404 / 409 si clôturée. */

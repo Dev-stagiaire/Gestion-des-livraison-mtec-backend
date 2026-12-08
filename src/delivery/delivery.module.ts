@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { HttpModule } from '@nestjs/axios';
+import { Route } from '../mission/entities/route.entity';
 import { DeliveryService } from './delivery.service';
 import { DeliveryController } from './delivery.controller';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -10,10 +12,15 @@ import { Mission } from '../mission/entities/mission.entity';
 import { Driver } from '../drivers/entities/driver.entity';
 import { Customer } from '../customer/entities/customer.entity';
 import { DeliveryNote } from '../delivery-note/entities/delivery-note.entity';
+import { AuthModule } from '../auth/auth.module';
 
 @Module({
   imports:[
-    TypeOrmModule.forFeature([Delivery, Configuration, Mission, Driver, Customer, DeliveryNote])
+    TypeOrmModule.forFeature([Delivery, Configuration, Mission, Driver, Customer, DeliveryNote, Route]),
+    // HttpModule : itinéraire le plus court (service routing, ROUTING_URL)
+    HttpModule.register({ timeout: 5000 }),
+    // ScopeService : visibilité des livraisons selon le profil du compte connecté
+    AuthModule,
   ],
   controllers: [DeliveryController],
   providers: [DeliveryService, TimezoneService],

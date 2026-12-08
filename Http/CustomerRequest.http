@@ -58,3 +58,19 @@ Authorization: Bearer
 DELETE http://localhost:3000/customer/1
 Content-Type: application/json
 Authorization: Bearer
+
+### Import CSV (clients ; ligne avec id = mise à jour) : fichier envoyé dans le champ « file » (multipart), lu par importCsv (common/utils/import-csv.ts).
+### Séparateur « ; » ou « , » ; colonnes obligatoires : name, phone, email, address, postCode, city, country, latitude, longitude. 1000 lignes max.
+### Réponse : { added, updated, errors: [{ line, messages }] } ; 400 si fichier absent, pas .csv, vide ou colonne manquante.
+
+POST http://localhost:3000/customer/import/csv
+Authorization: Bearer
+Content-Type: multipart/form-data; boundary=CsvBoundary
+
+--CsvBoundary
+Content-Disposition: form-data; name="file"; filename="import.csv"
+Content-Type: text/csv
+
+name;phone;email;address;postCode;city;country;latitude;longitude
+Epicerie Rakoto;0341111111;rakoto@example.test;Lot IVG 45;101;Antananarivo;MG;-18.91;47.52
+--CsvBoundary--

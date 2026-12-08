@@ -14,11 +14,12 @@ import { CreateUserDto } from './dto/create-user.dto';
 
 describe('UserService', () => {
   let service: UserService;
-  let userRepository: { findOne: jest.Mock; manager: { transaction: jest.Mock } };
+  let userRepository: { findOne: jest.Mock; existsBy: jest.Mock; manager: { transaction: jest.Mock } };
   let customerRepository: { findOne: jest.Mock };
   let driverRepository: { findOne: jest.Mock };
   let manager: { save: jest.Mock };
   let sendVerificationLink: jest.SpyInstance;
+  let module_: TestingModule;
 
   const dto = (overrides: Partial<CreateUserDto> = {}): CreateUserDto =>
     Object.assign(new CreateUserDto(), {
@@ -33,6 +34,7 @@ describe('UserService', () => {
     manager = { save: jest.fn(async (entity: { id?: number }) => Object.assign(entity, { id: entity.id ?? 50 })) };
     userRepository = {
       findOne: jest.fn().mockResolvedValue(null),
+      existsBy: jest.fn().mockResolvedValue(false),
       manager: { transaction: jest.fn(async (work: (m: typeof manager) => unknown) => work(manager)) },
     };
     customerRepository = { findOne: jest.fn().mockResolvedValue(null) };
@@ -47,11 +49,12 @@ describe('UserService', () => {
         { provide: getRepositoryToken(Customer), useValue: customerRepository },
         { provide: getRepositoryToken(Driver), useValue: driverRepository },
         { provide: MailService, useValue: { sendMail: jest.fn() } },
-        { provide: Generic, useValue: { transfert: new Generic().transfert, hasher: jest.fn().mockResolvedValue('hash') } },
+        { provide: Generic, useValue: { transfert: new Generic().transfert, hasher: jest.fn().mockResolvedValue('hash'), generateOtp: jest.fn().mockReturnValue('123456') } },
         { provide: RoleService, useValue: { findById: jest.fn() } },
       ],
     }).compile();
 
+    module_ = module;
     service = module.get(UserService);
     sendVerificationLink = jest.spyOn(service, 'SendVerificationLink').mockResolvedValue('mail sent');
     jest.spyOn(Logger, 'error').mockImplementation(() => undefined);
@@ -95,6 +98,13 @@ describe('UserService', () => {
       expect(userRepository.manager.transaction).not.toHaveBeenCalled();
     });
 
+    it('should throw ConflictException and create nothing when the phone already exists', async () => {
+      userRepository.existsBy.mockResolvedValue(true);
+
+      await expect(service.create(dto())).rejects.toThrow(new ConflictException('Phone already exists'));
+      expect(userRepository.manager.transaction).not.toHaveBeenCalled();
+    });
+
     it('should throw BadRequestException when both a customer and a driver are given', async () => {
       await expect(service.create(dto({ customerId: 7, driverId: 3 }))).rejects.toThrow(BadRequestException);
       expect(userRepository.manager.transaction).not.toHaveBeenCalled();
@@ -135,6 +145,44 @@ describe('UserService', () => {
 
       await expect(service.create(dto({ customerId: 7 }))).rejects.toThrow('deadlock');
       expect(sendVerificationLink).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('SendVerificationLink (change_password)', () => {
+    let resetTokens: { save: jest.Mock; manager: { transaction: jest.Mock } };
+    let tokenManager: { save: jest.Mock; delete: jest.Mock };
+    let mail: { sendMail: jest.Mock };
+    const previous = (item: string) => ({ id: 3, item, hash_token: 'old-hash', expired_at: new Date(Date.now() + 60000) });
+
+    beforeEach(() => {
+      sendVerificationLink.mockRestore();
+      tokenManager = { save: jest.fn(), delete: jest.fn() };
+      resetTokens = Object.assign(module_.get(getRepositoryToken(ResetTokens)), {
+        save: jest.fn(),
+        target: ResetTokens,
+        manager: { transaction: jest.fn(async (work: (m: typeof tokenManager) => unknown) => work(tokenManager)) },
+      });
+      mail = module_.get(MailService);
+      jest.spyOn(service, 'findById').mockResolvedValue(Object.assign(new User(), { id: 8, first_name: 'Lova', email: 'lova@example.com' }));
+      jest.spyOn(console, 'dir').mockImplementation(() => undefined);
+    });
+
+    it('should replace a still valid token that carries another password', async () => {
+      jest.spyOn(service, 'findUserResetTokens').mockResolvedValue(previous('ancien-mdp') as never);
+      await service.SendVerificationLink(8, 'nouveau-mdp', 'change_password', 'http://api/user/change/password/8?token=');
+      expect(tokenManager.save).toHaveBeenCalledWith(expect.objectContaining({ item: 'nouveau-mdp', context: 'change_password' }));
+      expect(tokenManager.delete).toHaveBeenCalledWith(ResetTokens, 3);
+      expect(mail.sendMail).toHaveBeenCalledWith(expect.objectContaining({
+        template: 'reset-password',
+        context: expect.objectContaining({ reset_url: 'http://api/user/change/password/8?token=hash' }),
+      }));
+    });
+
+    it('should resend the same link when the password asked is unchanged', async () => {
+      jest.spyOn(service, 'findUserResetTokens').mockResolvedValue(previous('nouveau-mdp') as never);
+      await service.SendVerificationLink(8, 'nouveau-mdp', 'change_password', 'http://api/?token=');
+      expect(tokenManager.save).not.toHaveBeenCalled();
+      expect(mail.sendMail).toHaveBeenCalledWith(expect.objectContaining({ context: expect.objectContaining({ reset_url: 'http://api/?token=old-hash' }) }));
     });
   });
 });

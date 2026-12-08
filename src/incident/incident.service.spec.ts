@@ -14,6 +14,7 @@ import { CreateIncidentDto } from './dto/create-incident.dto';
 import { ReferentialsService } from '../referentials/referentials.service';
 import { REFERENTIAL } from '../referentials/referential-codes.const';
 import { refId, referentialsServiceMock } from '../referentials/testing/referentials.mock';
+import { ScopeService } from '../auth/access/scope.service';
 
 const CUSTOMER_ABSENT = refId(REFERENTIAL.INCIDENT_TYPE, 'CUSTOMER_ABSENT');
 
@@ -77,6 +78,8 @@ describe('IncidentService', () => {
         { provide: getRepositoryToken(IncidentAttachement), useValue: attachements },
         { provide: getRepositoryToken(Delivery), useValue: deliveries },
         { provide: ReferentialsService, useValue: referentialsServiceMock() },
+        // Visibilité : compte « all » (administration) ; chauffeur / client testés en e2e (incident-scope)
+        { provide: ScopeService, useValue: { getScope: jest.fn().mockResolvedValue({ type: 'all' }) } },
       ],
     }).compile();
 
@@ -101,6 +104,12 @@ describe('IncidentService', () => {
         deliveryId: 21, createdBy: 34, checkLocalId: 'loc-1', type: CUSTOMER_ABSENT, date: expect.any(Date),
       }));
       expect(incidents.findOne).toHaveBeenCalled();
+    });
+
+    it('should save the signature sent by the mobile application', async () => {
+      const signature = "data:image/svg+xml;utf8,%3Csvg%3E%3C%2Fsvg%3E";
+      await service.reportIncident(21, createDto({ signature }), 34);
+      expect(incidents.save).toHaveBeenCalledWith(expect.objectContaining({ signature }));
     });
 
     it('should throw NotFoundException for an unknown delivery', async () => {
@@ -162,12 +171,12 @@ describe('IncidentService', () => {
 
   describe('getAttachementFile', () => {
     it('should throw NotFoundException for an unknown attachement', async () => {
-      await expect(service.getAttachementFile(4)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.getAttachementFile(4, 34)).rejects.toBeInstanceOf(NotFoundException);
     });
 
     it('should return the path and MIME type of the photo', async () => {
       attachements.findOneBy.mockResolvedValue(Object.assign(new IncidentAttachement(), { id: 4, fileName: 'abc.jpg', mimeType: 'image/jpeg' }));
-      const result = await service.getAttachementFile(4);
+      const result = await service.getAttachementFile(4, 34);
       expect(result.mimeType).toBe('image/jpeg');
       expect(result.path).toContain('abc.jpg');
     });
@@ -179,7 +188,7 @@ describe('IncidentService', () => {
     it('should apply search, type, delivery and inclusive days', async () => {
       const qb = buildQueryBuilder();
       incidents.createQueryBuilder.mockReturnValue(qb);
-      await service.filterIncidents(filter({ searchTerm: 'abs', type: CUSTOMER_ABSENT, deliveryId: 21, startDate: '2026-12-03', endDate: '2026-12-03' }));
+      await service.filterIncidents(filter({ searchTerm: 'abs', type: CUSTOMER_ABSENT, deliveryId: 21, startDate: '2026-12-03', endDate: '2026-12-03' }), 34);
       expect(qb.andWhere).toHaveBeenCalledWith(expect.any(Brackets), { searchTerm: '%abs%' });
       expect(qb.andWhere).toHaveBeenCalledWith('i.type = :type', { type: CUSTOMER_ABSENT });
       expect(qb.andWhere).toHaveBeenCalledWith('i.deliveryId = :deliveryId', { deliveryId: 21 });
@@ -190,7 +199,7 @@ describe('IncidentService', () => {
 
   describe('findByDeliveryId', () => {
     it('should return the incidents of the delivery, most recent first', async () => {
-      await expect(service.findByDeliveryId(21)).resolves.toEqual({ data: [expect.any(Incident)], total: 1 });
+      await expect(service.findByDeliveryId(21, 34)).resolves.toEqual({ data: [expect.any(Incident)], total: 1 });
       expect(incidents.findAndCount).toHaveBeenCalledWith(expect.objectContaining({ where: { deliveryId: 21 }, order: { date: 'DESC' } }));
     });
   });

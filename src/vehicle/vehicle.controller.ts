@@ -1,10 +1,13 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, Query, ParseIntPipe } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Delete, Query, ParseIntPipe, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { VehicleService } from './vehicle.service';
 import { CreateVehicleDto } from './dto/create-vehicle.dto';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { Vehicle } from './entities/vehicule.entity';
 import { ParseDataDto } from './dto/parse-data.dto';
 import { FilterVehicleDto } from './dto/filter-vehicle.dto';
+import { VEHICLE_CSV_REQUIRED_COLUMNS } from './dto/import-vehicles-csv.dto';
+import { importCsv } from '../common/utils/import-csv';
 
 // Chemins de Http/VehicleRequest.http (POST /vehicle pour la création)
 @Controller('vehicle')
@@ -14,6 +17,13 @@ export class VehicleController {
   @Post()
   async create(@Body() createVehicleDto: CreateVehicleDto) {
     return await this.vehicleService.create(createVehicleDto);
+  }
+
+  /** Fichier CSV (champ « file ») lu par importCsv : création, ou mise à jour quand la ligne a un id ou une plaque connue. */
+  @Post('import/csv')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024 } }))
+  async importFromCsv(@UploadedFile() file: Express.Multer.File) {
+    return await this.vehicleService.importFromCsv(importCsv(file, VEHICLE_CSV_REQUIRED_COLUMNS, Vehicle));
   }
 
   // Service externe (M-Tec) : routes authentifiées (elles étaient publiques) avec l'id du service dans le chemin
@@ -30,7 +40,7 @@ export class VehicleController {
   }
 
   @Post("retrieve/save/vehicles/:externalServiceId")
-  async retrieveSaveVehicles(@Param('externalServiceId', ParseIntPipe) externalServiceId: number, @Body() parseDataDto: ParseDataDto): Promise<Vehicle[]> {
+  async retrieveSaveVehicles(@Param('externalServiceId', ParseIntPipe) externalServiceId: number, @Body() parseDataDto: ParseDataDto): Promise<{ added: number, updated: number, errors: { line: number, messages: string[] }[] }> {
     return await this.vehicleService.saveVehicles(externalServiceId, parseDataDto);
   }
 

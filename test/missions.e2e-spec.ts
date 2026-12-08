@@ -58,8 +58,9 @@ describe('Missions and deliveries endpoints (e2e)', () => {
 
   beforeEach(async () => {
     tag = randomUUID().replace(/-/g, '').slice(0, 10);
-    planner = await db.getRepository(User).save({ first_name: 'Planner', email: `pl.${tag}@example.test`, phone: `pl-${tag}`, password: 'x' });
-    driverUser = await db.getRepository(User).save({ first_name: 'Rivo', email: `dr.${tag}@example.test`, phone: `dr-${tag}`, password: 'x' });
+    // Comptes actifs : ScopeService refuse les comptes inactifs (403) sur les routes de lecture
+    planner = await db.getRepository(User).save({ first_name: 'Planner', email: `pl.${tag}@example.test`, phone: `pl-${tag}`, password: 'x', is_active: true });
+    driverUser = await db.getRepository(User).save({ first_name: 'Rivo', email: `dr.${tag}@example.test`, phone: `dr-${tag}`, password: 'x', is_active: true });
     driver = await db.getRepository(Driver).save({
       userId: driverUser.id, name: `Rivo ${tag}`, matricule: `M-${tag}`, phone: '034', licenseNumber: 'B', licenseValidated: '2030-01-01', statusId: ref(REFERENTIAL.DRIVER_STATUS, 'AVAILABLE'),
     });
@@ -88,6 +89,14 @@ describe('Missions and deliveries endpoints (e2e)', () => {
   });
 
   describe('POST /mission/create', () => {
+    it('should store the departure and return points of the mission', async () => {
+      const res = await createMission({ departureLatitude: -18.91, departureLongitude: 47.52, returnLatitude: '-18.95', returnLongitude: '47.55' }).expect(201);
+
+      expect(res.body).toMatchObject({ departureLatitude: -18.91, departureLongitude: 47.52, returnLatitude: -18.95, returnLongitude: 47.55 });
+      await createMission({ departureLatitude: 95 }).expect(400);
+      await createMission({ returnLongitude: 200 }).expect(400);
+    });
+
     it('should create a planned mission with a reference and the local departure time', async () => {
       const res = await createMission({ date: '2026-12-10', plannedDepartureTime: '08:20' }).expect(201);
 
@@ -121,6 +130,25 @@ describe('Missions and deliveries endpoints (e2e)', () => {
 
       expect(res.body.data.map((m: Mission) => m.id)).toEqual([open.id]);
       expect(res.body.data[0].vehicle).toMatchObject({ id: vehicle.id });
+    });
+
+    // Nouvelle livraison : missions planifiées ou assignées
+    it('should filter on several statuses with statusIds', async () => {
+      const planned = (await createMission().expect(201)).body;
+      const assigned = (await createMission().expect(201)).body;
+      const onRoute = (await createMission().expect(201)).body;
+      await db.getRepository(Mission).update(assigned.id, { statusId: ref(REFERENTIAL.MISSION_STATUS, 'ASSIGNED') });
+      await db.getRepository(Mission).update(onRoute.id, { statusId: ref(REFERENTIAL.MISSION_STATUS, 'ON_ROUTE') });
+      const statusIds = [ref(REFERENTIAL.MISSION_STATUS, 'PLANNED'), ref(REFERENTIAL.MISSION_STATUS, 'ASSIGNED')];
+
+      const ids = async (value: string | string[]) =>
+        (await http().get('/mission/all').set(as(plannerToken))
+          .query({ statusIds: value, driverId: driver.id, limit: 10, offset: 0 }).expect(200)).body.data.map((m: Mission) => m.id).sort();
+
+      // "3,4" (envoyé par le front) ou paramètre répété
+      expect(await ids(statusIds.join(','))).toEqual([planned.id, assigned.id].sort());
+      expect(await ids(statusIds.map(String))).toEqual([planned.id, assigned.id].sort());
+      await http().get('/mission/all').set(as(plannerToken)).query({ statusIds: 'abc', limit: 10, offset: 0 }).expect(400);
     });
 
     it('should return 400 when limit is above 100', async () => {
@@ -229,7 +257,8 @@ describe('Missions and deliveries endpoints (e2e)', () => {
         .send({ occurredAt: new Date().toISOString(), latitude: -18.9, longitude: 47.5, ...body });
 
     it('should put the mission on route at departure, then delivered at return, for the driver only', async () => {
-      const mission = (await createMission().expect(201)).body;
+      // Points de départ et de retour : zone contrôlée au départ et au retour (événements envoyés en -18.9, 47.5)
+      const mission = (await createMission({ departureLatitude: -18.9, departureLongitude: 47.5, returnLatitude: -18.9, returnLongitude: 47.5 }).expect(201)).body;
 
       await event('departure', mission.id, plannerToken).expect(403);
       await event('return', mission.id, driverToken).expect(400); // return before departure

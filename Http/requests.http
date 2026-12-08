@@ -1,10 +1,13 @@
 ### Racing request
+
 GET http://localhost:3000/
 
 ###
+
 GET http://localhost:3000/metadata/uniques
 
 ###
+
 GET  http://localhost:3000/auth/me
 Content-Type: application/x-www-form-urlencoded
 Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjEsInVzZXJuYW1lIjoiQWRtaW4iLCJpYXQiOjE3ODk3MzA2MjksImV4cCI6MTc4OTczNDIyOX0.hKXaC1LCMitCrxj9YpyZdq4mIvHl9L5I7DoaJXB3kwU
@@ -19,6 +22,7 @@ Content-Type: application/json
 }
 
 ### SEND MAIL OK
+
 POST http://localhost:3000/send/mail
 Content-Type: application/json
 
@@ -148,7 +152,7 @@ GET http://localhost:3000/user/change/email/15?token=$2b$10$blW5W0W60C7WFn20AxdE
 
 
 ### CHANGE PASSWORD OK
-PATCH  http://localhost:3000/user/change/password/sendLink/15
+PATCH  http://localhost:3001/user/change/password/sendLink
 Content-Type: application/x-www-form-urlencoded
 Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjEsInVzZXJuYW1lIjoiQWRtaW4iLCJpYXQiOjE3ODU5MzM4MzksImV4cCI6MTc4NTkzNzQzOX0.Ok_FvBX6KkmahyKeDTF8pzQwarkP4-cv--Uz-6-1EtY
 
@@ -162,6 +166,10 @@ GET http://localhost:3000/user/change/password/15?token=$2b$10$e2YmGWid3gls8Hwlq
 GET http://localhost:3000/user/find/all?limit=10&offset=0&role=ADMIN&is_active=true
 Content-Type: application/x-www-form-urlencoded
 Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOjEsInVzZXJuYW1lIjoiQWRtaW4iLCJpYXQiOjE3ODk3MzYzMjAsImV4cCI6MTc4OTczOTkyMH0.6A_1VRE9MtNRxyRquJu8SS5ZerCgybHlSXt2ebslTlk
+
+### Comptes actifs sans fiche chauffeur ni client (choix du compte d'un nouveau chauffeur ou client) : hasProfile=false
+GET http://localhost:3000/user/find/all?limit=100&offset=0&isActive=true&hasProfile=false
+Authorization: Bearer
 
 
 ### SEARCH USERS OK => pagination | recherche | filtre | selection

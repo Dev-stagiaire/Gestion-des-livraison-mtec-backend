@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { CommonController } from './common.controller';
+import { CommonService } from './common.service';
 
 describe('CommonController', () => {
   let controller: CommonController;
@@ -7,6 +8,7 @@ describe('CommonController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [CommonController],
+      providers: [{ provide: CommonService, useValue: {} }],
     }).compile();
 
     controller = module.get<CommonController>(CommonController);

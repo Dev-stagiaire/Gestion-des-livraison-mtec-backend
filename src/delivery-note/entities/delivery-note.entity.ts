@@ -59,6 +59,12 @@ export class DeliveryNote extends BaseEntity{
     @Column({ name: 'delivery_longitude', type: 'float', nullable: true })
     deliveryLongitude: number | null;
 
+    @Column({ name: 'delivery_contact_name', type: 'varchar', nullable: true })
+    deliveryContact_Name: string | null;
+
+    @Column({ name: 'delivery_contact_phone', type: 'varchar', nullable: true })
+    deliveryContact_Phone: string | null;
+
     @OneToMany(() => DeliveryNoteLine, (l) => l.deliveryNote)
     @JoinColumn({ name: "delivery_note_line_ids"})
     lines: DeliveryNoteLine[];

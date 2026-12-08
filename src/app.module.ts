@@ -29,6 +29,8 @@ import { DeliveryModule } from './delivery/delivery.module';
 import { IncidentModule } from './incident/incident.module';
 import { ReferentialsModule } from './referentials/referentials.module';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { HeadOfficeModule } from './head-office/head-office.module';
+import { LocationModule } from './location/location.module';
 
 @Module({
   imports: [AuthModule, UserModule, UserModule,
@@ -86,6 +88,8 @@ import { DashboardModule } from './dashboard/dashboard.module';
     IncidentModule,
     ReferentialsModule,
     DashboardModule,
+    HeadOfficeModule,
+    LocationModule,
   ],
   controllers: [AppController],
   providers: [AppService, MailService,Generic,

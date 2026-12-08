@@ -1,5 +1,5 @@
 import { Type } from "class-transformer";
-import { IsInt, IsLatitude, IsLongitude, IsNotEmpty, IsString, IsUUID, MaxLength, Min } from "class-validator";
+import { IsInt, IsLatitude, IsLongitude, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength, Min } from "class-validator";
 
 export class CreateIncidentDto {
 
@@ -28,4 +28,11 @@ export class CreateIncidentDto {
     @Type(() => Number)
     @IsLongitude()
     longitude: number;
+
+    // Signature tracée sur le mobile (SignaturePad) : SVG en data URL, sous la limite du corps JSON (2 Mo)
+    @IsOptional()
+    @IsString()
+    @Matches(/^data:image\/svg\+xml/)
+    @MaxLength(1000000)
+    signature?: string;
 }

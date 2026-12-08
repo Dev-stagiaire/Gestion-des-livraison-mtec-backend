@@ -5,11 +5,11 @@ import { ExternalService } from "./ExternalService.entity";
 @Entity('configuration')
 export class Configuration extends BaseEntity{
 
-    @Column({ name: 'external_service_id' })
+    @Column({ name: 'external_service_id' , nullable: false})
     externalServiceId: number;
 
-    @ManyToOne(() => ExternalService, { eager: true, nullable: false})
-    @JoinColumn()
+    @ManyToOne(() => ExternalService, (service) => service.configurations)
+    @JoinColumn({ name: 'external_service_id' })
     externalService: ExternalService;
 
     @Column()

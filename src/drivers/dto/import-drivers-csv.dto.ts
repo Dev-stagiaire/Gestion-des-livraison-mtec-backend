@@ -1,20 +1,11 @@
 import { Type } from "class-transformer";
-import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsDateString, IsEmail, IsInt, IsNotEmpty, IsObject, IsOptional, IsString, Min } from "class-validator";
-
-export const DRIVER_CSV_IMPORT_MAX_ROWS = 1000;
+import { IsDateString, IsEmail, IsInt, IsNotEmpty, IsOptional, IsString, Min } from "class-validator";
 
 /**
- * Corps de POST /drivers/import/csv : lignes du fichier CSV lues par le frontend (en-tête = clés).
- * Chaque ligne est validée une par une par le service : une ligne invalide est signalée sans bloquer le fichier.
+ * Colonnes obligatoires du fichier de POST /drivers/import/csv (fichier lu par importCsv, common/utils/import-csv.ts).
+ * Chaque ligne est ensuite validée une par une par le service : une ligne invalide est signalée sans bloquer le fichier.
  */
-export class ImportDriversCsvDto {
-
-    @IsArray()
-    @ArrayNotEmpty()
-    @ArrayMaxSize(DRIVER_CSV_IMPORT_MAX_ROWS)
-    @IsObject({ each: true })
-    rows: Record<string, unknown>[];
-}
+export const DRIVER_CSV_REQUIRED_COLUMNS = ["email", "name", "phone", "matricule", "licenseNumber", "licenseValidated", "statusId"];
 
 /**
  * Une ligne du CSV. Le chauffeur est rattaché au compte utilisateur existant qui a cet e-mail

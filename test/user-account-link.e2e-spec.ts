@@ -93,6 +93,39 @@ describe('User account linked to a customer (e2e)', () => {
     await expect(users.findOneBy({ email: `link.${tag}@example.test` })).resolves.toBeNull();
   });
 
+  // Téléphone unique : 409 lisible au lieu de l'erreur PostgreSQL 23505 (500)
+  it('should return 409 "Phone already exists" when the phone is used by another account', async () => {
+    await users.save(users.create({ first_name: 'Owner', email: `other.${tag}@example.test`, phone: `link-${tag}`, password: 'x' }));
+
+    const res = await createUser({}).expect(409);
+
+    expect(res.body.message).toBe('Phone already exists');
+    await expect(users.findOneBy({ email: `link.${tag}@example.test` })).resolves.toBeNull();
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  // Activation : token dans l'URL (?token=), comme le lien du mail et la page activateUserAccount
+  it('should activate the account with the token of the activation link, with precise errors', async () => {
+    await createUser({}).expect(201);
+    const user = await users.findOneByOrFail({ email: `link.${tag}@example.test` });
+    const [{ hash_token: token }] = await app.get(DataSource)
+      .query(`SELECT hash_token FROM reset_tokens WHERE user_id = $1 AND context = 'Activate_account'`, [user.id]);
+    const activate = (query: Record<string, string>, password1: string, password2 = password1) =>
+      request(app.getHttpServer()).post('/user/activate/account').query(query).send({ password1, password2 });
+
+    // Token absent ou faux : 404 (et non le jeton d'un autre compte)
+    expect((await activate({}, 'Secret#2026a').expect(404)).body.message).toBe('Token not found');
+    await activate({ token: 'wrong' }, 'Secret#2026a').expect(404);
+    // Mot de passe faible : 400 de validation (tableau de messages, lu par activateUserAccountErrorKey)
+    expect((await activate({ token }, 'weak').expect(400)).body.message).toEqual(expect.arrayContaining([expect.stringContaining('strong')]));
+    expect((await activate({ token }, 'Secret#2026a', 'Secret#2026b').expect(400)).body.message).toBe('Passwords not match');
+
+    await activate({ token }, 'Secret#2026a').expect(201);
+    await expect(users.findOneBy({ id: user.id })).resolves.toMatchObject({ is_active: true });
+    // Lien à usage unique
+    await activate({ token }, 'Secret#2026a').expect(404);
+  });
+
   it('should return 400 when both a customer and a driver are given', async () => {
     await createUser({ customerId: 1, driverId: 1 }).expect(400);
   });

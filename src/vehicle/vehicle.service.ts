@@ -1,4 +1,4 @@
-import { Injectable, InternalServerErrorException, Logger, NotFoundException, ConflictException } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, Logger, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { CreateVehicleDto } from './dto/create-vehicle.dto';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
@@ -14,6 +14,8 @@ import { CommonService } from '../common/common.service';
 import { FilterVehicleDto } from './dto/filter-vehicle.dto';
 import { ReferentialsService } from '../referentials/referentials.service';
 import { REFERENTIAL } from '../referentials/referential-codes.const';
+import { CsvImportResult, saveCsvRows } from '../common/utils/import-csv';
+import { ImportVehicleRowDto } from './dto/import-vehicles-csv.dto';
 import { off } from 'process';
 
 @Injectable()
@@ -136,9 +138,37 @@ export class VehicleService {
     return vehicles.map((vehicle) => Object.assign(vehicle, { statusId: undefined, typeId: undefined }));
   }
 
-  async saveVehicles(externalServiceId: number, parseDataDto: ParseDataDto): Promise<Vehicle[]>{
+  /**
+   * Véhicule déjà en base (même plaque) : mis à jour ; sinon créé (pas de doublon à chaque import).
+   * L'id du service externe est ignoré : il ne correspond pas à nos véhicules.
+   * Un véhicule refusé (409, 400, 404) est signalé avec sa position dans la liste et sauté ; les autres sont importés.
+   */
+  async saveVehicles(externalServiceId: number, parseDataDto: ParseDataDto): Promise<{ added: number, updated: number, errors: { line: number, messages: string[] }[] }>{
       const vehicles = await this.parseData(externalServiceId, parseDataDto);
-      return await this.vehicleRepository.save(vehicles);
+      const result = { added: 0, updated: 0, errors: [] as { line: number, messages: string[] }[] };
+      for (const [index, { id: _id, ...fields }] of vehicles.entries()) {
+          // Champs absents (undefined, ex. statusId / typeId retirés par parseData) : la mise à jour ne les efface pas
+          const vehicle = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as Partial<Vehicle>;
+          try {
+              const existing = vehicle.plate_number
+                  ? await this.vehicleRepository.findOne({ where: { plate_number: vehicle.plate_number } })
+                  : null;
+              if (existing) {
+                  await this.update(existing.id, vehicle as UpdateVehicleDto);
+                  result.updated++;
+              } else {
+                  await this.create(vehicle as CreateVehicleDto);
+                  result.added++;
+              }
+          } catch (error) {
+              if (error instanceof ConflictException || error instanceof BadRequestException || error instanceof NotFoundException) {
+                  result.errors.push({ line: index + 1, messages: [`${vehicle.plate_number ?? vehicle.name ?? ''} : ${error.message}`] });
+                  continue;
+              }
+              throw error;
+          }
+      }
+      return result;
   }
 
   async filterVehicles(filterVehicleDto: FilterVehicleDto){
@@ -190,6 +220,24 @@ export class VehicleService {
       const vehicle = await this.vehicleRepository.findOne({ where: {id: id} });
       if (!vehicle) throw new NotFoundException(`Vehicle ${id} not found`);
       return vehicle;
+  }
+
+  /**
+   * Import CSV (rows : lignes du fichier lues par importCsv, common/utils/import-csv.ts), ligne par ligne :
+   * avec un id ou une plaque déjà enregistrée → update, sinon → create. Une ligne invalide est signalée sans bloquer le fichier.
+   */
+  async importFromCsv(rows: object[]): Promise<CsvImportResult> {
+      return await saveCsvRows(rows, ImportVehicleRowDto, async ({ id, ...data }) => {
+          const existingId = id ?? (data.plate_number
+              ? (await this.vehicleRepository.findOne({ where: { plate_number: data.plate_number } }))?.id
+              : undefined);
+          if (existingId !== undefined) {
+              await this.update(existingId, data);
+              return 'updated';
+          }
+          await this.create(data);
+          return 'added';
+      });
   }
 
   async update(id: number, updateVehicleDto: UpdateVehicleDto) {

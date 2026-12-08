@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Brackets } from 'typeorm';
+import { Brackets, In } from 'typeorm';
 import { DeliveryService } from './delivery.service';
 import { Delivery } from './entities/delivery.entity';
 import { Mission } from '../mission/entities/mission.entity';
@@ -12,6 +12,11 @@ import { TimezoneService } from '../common/timezone.service';
 import { ReferentialsService } from '../referentials/referentials.service';
 import { REFERENTIAL } from '../referentials/referential-codes.const';
 import { refId, referentialsServiceMock } from '../referentials/testing/referentials.mock';
+import { ScopeService } from '../auth/access/scope.service';
+import { HttpService } from '@nestjs/axios';
+import { of, throwError } from 'rxjs';
+import { Route } from '../mission/entities/route.entity';
+import { Vehicle } from '../vehicle/entities/vehicule.entity';
 
 const DELIVERY_STATUS = (code: string) => refId(REFERENTIAL.DELIVERY_STATUS, code);
 const PRIORITY = (code: string) => refId(REFERENTIAL.DELIVERY_PRIORITY, code);
@@ -57,11 +62,14 @@ describe('DeliveryService', () => {
   let service: DeliveryService;
   let deliveries: {
     create: jest.Mock; save: jest.Mock; findOne: jest.Mock; findOneBy: jest.Mock; softDelete: jest.Mock; createQueryBuilder: jest.Mock;
+    find: jest.Mock; update: jest.Mock; manager: { find: jest.Mock; restore: jest.Mock };
   };
-  let missions: { findOneBy: jest.Mock };
+  let missions: { findOneBy: jest.Mock; findOne: jest.Mock; update: jest.Mock };
   let drivers: { findOneBy: jest.Mock };
   let customers: { findOneBy: jest.Mock; existsBy: jest.Mock };
   let notes: { update: jest.Mock };
+  let routes: { create: jest.Mock; save: jest.Mock; find: jest.Mock };
+  let http: { post: jest.Mock };
 
   beforeEach(async () => {
     deliveries = {
@@ -71,14 +79,27 @@ describe('DeliveryService', () => {
       findOneBy: jest.fn().mockResolvedValue(null),
       softDelete: jest.fn().mockResolvedValue({ affected: 1 }),
       createQueryBuilder: jest.fn(),
+      find: jest.fn().mockResolvedValue([]),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      manager: { find: jest.fn().mockResolvedValue([]), restore: jest.fn().mockResolvedValue({ affected: 1 }) },
     };
-    missions = { findOneBy: jest.fn().mockResolvedValue(buildMission()) };
+    missions = {
+      findOneBy: jest.fn().mockResolvedValue(buildMission()),
+      findOne: jest.fn().mockResolvedValue(buildMission({ vehicle: Object.assign(new Vehicle(), { consommation: '12,5' }) })),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
     drivers = { findOneBy: jest.fn().mockResolvedValue(Object.assign(new Driver(), { id: 12, userId: 34 })) };
     customers = {
       findOneBy: jest.fn().mockResolvedValue(Object.assign(new Customer(), { id: 5 })),
       existsBy: jest.fn().mockResolvedValue(true),
     };
     notes = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+    routes = {
+      create: jest.fn((data: Partial<Route>) => Object.assign(new Route(), data)),
+      save: jest.fn(async (route: Route) => route),
+      find: jest.fn().mockResolvedValue([]),
+    };
+    http = { post: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -90,6 +111,10 @@ describe('DeliveryService', () => {
         { provide: getRepositoryToken(Customer), useValue: customers },
         { provide: getRepositoryToken(DeliveryNote), useValue: notes },
         { provide: ReferentialsService, useValue: referentialsServiceMock() },
+        // Visibilité : compte « all » (administration) ; chauffeur / client testés en e2e (delivery-scope)
+        { provide: ScopeService, useValue: { getScope: jest.fn().mockResolvedValue({ type: 'all' }) } },
+        { provide: getRepositoryToken(Route), useValue: routes },
+        { provide: HttpService, useValue: http },
       ],
     }).compile();
 
@@ -114,6 +139,15 @@ describe('DeliveryService', () => {
         isClosed: false,
         reference: expect.stringMatching(/^LIV-[0-9A-F]{8}$/),
       }));
+    });
+
+    it('should reuse the abandoned delivery of the delivery note (same id and reference)', async () => {
+      deliveries.createQueryBuilder.mockReturnValue(buildQueryBuilder());
+      deliveries.manager.find.mockResolvedValue([buildDelivery({ id: 15, deliveryNoteId: 41 })]);
+      await service.create(createDto({ deliveryNoteId: 41 }));
+      expect(deliveries.manager.restore).toHaveBeenCalledWith(Delivery, { id: In([15]) });
+      expect(deliveries.save).toHaveBeenCalledWith(expect.objectContaining({ id: 15, deliveryNoteId: 41, rank: 3 }));
+      expect(deliveries.save).toHaveBeenCalledWith(expect.not.objectContaining({ reference: expect.anything() }));
     });
 
     it('should start at rank 1 in an empty mission', async () => {
@@ -145,6 +179,54 @@ describe('DeliveryService', () => {
       customers.findOneBy.mockResolvedValue(null);
       await expect(service.create(createDto())).rejects.toBeInstanceOf(NotFoundException);
     });
+
+    describe('route (service routing)', () => {
+      const path = { type: 'LineString', coordinates: [[47.5, -18.9], [SITE.longitude, SITE.latitude]] as [number, number][] };
+
+      beforeEach(() => {
+        process.env.ROUTING_URL = 'http://routing';
+        deliveries.createQueryBuilder.mockReturnValue(buildQueryBuilder());
+        missions.findOneBy.mockResolvedValue(buildMission({ departureLatitude: -18.9, departureLongitude: 47.5 }));
+      });
+
+      it('should save the first leg from the mission departure without changing the ranks', async () => {
+        http.post.mockReturnValue(of({ data: { path, distance: 800, duration: 120 } }));
+        deliveries.findOne.mockResolvedValueOnce(null);   // pas de livraison de rang précédent
+
+        await service.create(createDto());
+
+        expect(http.post).toHaveBeenCalledWith('http://routing/routing/shortestRoute', {
+          points: [{ latitude: -18.9, longitude: 47.5 }, { latitude: SITE.latitude, longitude: SITE.longitude }],
+        });
+        expect(routes.save).toHaveBeenCalledWith(expect.objectContaining({ path, distance: 800, duration: 120, deliveryId: 21, missionId: 3 }));
+        expect(deliveries.update).not.toHaveBeenCalled();
+      });
+
+      it('should chain the leg from the delivery of the previous rank', async () => {
+        http.post.mockReturnValue(of({ data: { path, distance: 1500, duration: 200 } }));
+        deliveries.findOne.mockResolvedValueOnce(buildDelivery({ id: 20, rank: 1, recipientAddressLatitude: -18.95, recipientAddressLongitude: 47.55 }));
+
+        await service.create(createDto());
+
+        expect(http.post).toHaveBeenCalledWith('http://routing/routing/shortestRoute', {
+          points: [{ latitude: -18.95, longitude: 47.55 }, { latitude: SITE.latitude, longitude: SITE.longitude }],
+        });
+      });
+
+      it('should keep the delivery without route when the routing service fails', async () => {
+        http.post.mockReturnValue(throwError(() => new Error('ECONNREFUSED')));
+        await expect(service.create(createDto())).resolves.toBeDefined();
+        expect(routes.save).not.toHaveBeenCalled();
+        expect(deliveries.update).not.toHaveBeenCalled();
+      });
+
+      it('should not call the routing service when the mission has no departure point', async () => {
+        missions.findOneBy.mockResolvedValue(buildMission());
+        deliveries.findOne.mockResolvedValueOnce(null);
+        await service.create(createDto());
+        expect(http.post).not.toHaveBeenCalled();
+      });
+    });
   });
 
   describe('filterDelivery', () => {
@@ -154,14 +236,14 @@ describe('DeliveryService', () => {
     it('should search with escaped % and _', async () => {
       const qb = buildQueryBuilder();
       deliveries.createQueryBuilder.mockReturnValue(qb);
-      await service.filterDelivery(filter({ searchTerm: '10%_' }));
+      await service.filterDelivery(filter({ searchTerm: '10%_' }), 34);
       expect(qb.andWhere).toHaveBeenCalledWith(expect.any(Brackets), { searchTerm: '%10\\%\\_%' });
     });
 
     it('should filter by status and by the driver of the mission', async () => {
       const qb = buildQueryBuilder();
       deliveries.createQueryBuilder.mockReturnValue(qb);
-      await service.filterDelivery(filter({ statusId: 2, driverId: 12 }));
+      await service.filterDelivery(filter({ statusId: 2, driverId: 12 }), 34);
       expect(qb.andWhere).toHaveBeenCalledWith('d.status = :statusId', { statusId: 2 });
       expect(qb.andWhere).toHaveBeenCalledWith('m.driverId = :driverId', { driverId: 12 });
     });
@@ -169,7 +251,7 @@ describe('DeliveryService', () => {
     it('should turn the days into an inclusive range in the application time zone', async () => {
       const qb = buildQueryBuilder();
       deliveries.createQueryBuilder.mockReturnValue(qb);
-      await service.filterDelivery(filter({ startDate: '2026-12-03', endDate: '2026-12-03' }));
+      await service.filterDelivery(filter({ startDate: '2026-12-03', endDate: '2026-12-03' }), 34);
       // Antananarivo = UTC+3 : le 3 décembre commence le 2 à 21 h UTC
       expect(qb.andWhere).toHaveBeenCalledWith('d.date >= :rangeStart', { rangeStart: new Date('2026-12-02T21:00:00.000Z') });
       expect(qb.andWhere).toHaveBeenCalledWith('d.date < :rangeEnd', { rangeEnd: new Date('2026-12-03T21:00:00.000Z') });
@@ -177,7 +259,7 @@ describe('DeliveryService', () => {
 
     it('should return the page with its total', async () => {
       deliveries.createQueryBuilder.mockReturnValue(buildQueryBuilder([[buildDelivery()], 1]));
-      await expect(service.filterDelivery(filter())).resolves.toEqual({ data: [expect.any(Delivery)], total: 1, limit: 10, offset: 0 });
+      await expect(service.filterDelivery(filter(), 34)).resolves.toEqual({ data: [expect.any(Delivery)], total: 1, limit: 10, offset: 0 });
     });
   });
 

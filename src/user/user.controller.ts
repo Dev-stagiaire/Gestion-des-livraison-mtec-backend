@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, UseGuards, ParseIntPipe, Query } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Delete, UseGuards, ParseIntPipe, Query, Req } from '@nestjs/common';
+import type { Request } from 'express';
 import { UserService } from './user.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -16,6 +17,11 @@ import { CreateMailDto } from '../common/mail/dto/create-mail.dto';
 import { MailService } from '../common/mail/mail.service';
 import { QueryDto } from '../common/dto/query.dto';
 import { ActiveUserAccountDto } from './dto/active-user-account.dto';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+
+// Adresse de ce backend telle que l'appelant l'a jointe : le lien du mail pointe vers les routes GET de confirmation
+// (le port 3000 écrit en dur ne correspondait pas au backend, 3001 par défaut)
+const backendUrl = (request: Request) => `${request.protocol}://${request.get('host')}`;
 
 @Controller('/user')
 export class UserController {
@@ -68,8 +74,8 @@ export class UserController {
 
   @RequiredPermission("UPDATE_USER")
   @Patch('/change/email/sendLink/:id')
-  async changeEmailLink(@Param('id', ParseIntPipe) id: number, @Body() changeEmailDto: ChangeEmailDto){
-      const url = 'http://localhost:3000/user/change/email/'+ id +'?token=';
+  async changeEmailLink(@Param('id', ParseIntPipe) id: number, @Body() changeEmailDto: ChangeEmailDto, @Req() request: Request){
+      const url = `${backendUrl(request)}/user/change/email/${id}?token=`;
       return await this.userService.SendVerificationLink(id, changeEmailDto.new_email, "change_mail", url,  changeEmailDto.new_email);
   }
 
@@ -79,11 +85,11 @@ export class UserController {
     return await this.userService.changeMail(id, token);
   }
 
-  @RequiredPermission("UPDATE_USER")
-  @Patch('/change/password/sendLink/:id')
-  async changePasswordLink(@Param('id', ParseIntPipe) id: number,@Body() changePasswordUserDto: ChangePasswordUserDto){
-      const url = 'http://localhost:3000/user/change/password/'+ id +'?token=';
-      return await this.userService.SendVerificationLink(id,changePasswordUserDto.new_password, "change_password", url);
+  // Mot de passe du compte connecté (id du jeton, sans permission) : lien de confirmation envoyé à son adresse e-mail
+  @Patch('/change/password/sendLink')
+  async changePasswordLink(@CurrentUser() user: { sub: number }, @Body() changePasswordUserDto: ChangePasswordUserDto, @Req() request: Request){
+      const url = `${backendUrl(request)}/user/change/password/${user.sub}?token=`;
+      return await this.userService.SendVerificationLink(user.sub, changePasswordUserDto.new_password, "change_password", url);
   }
 
   @Public()

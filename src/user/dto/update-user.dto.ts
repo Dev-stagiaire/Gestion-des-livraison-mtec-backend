@@ -23,6 +23,8 @@ export class UpdateUserDto extends PartialType(CreateUserDto) {
             @IsNumber()
             role_id?: number;
 
+            // Facultatif : les pages Utilisateurs et Profil ne l'envoient pas (sans @IsOptional : 400 à chaque modification)
+            @IsOptional()
             @IsString()
             otp_token?: string
 

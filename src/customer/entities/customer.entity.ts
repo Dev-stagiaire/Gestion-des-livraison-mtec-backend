@@ -47,11 +47,12 @@ export class Customer extends BaseEntity{
     @Column()
     postCode: string;
 
-    @Column({ type: 'double precision'})
-    latitude: number;
+    // Facultatives : un client importé (EBP, CSV) peut ne pas avoir de coordonnées GPS
+    @Column({ type: 'double precision', nullable: true })
+    latitude: number | null;
 
-    @Column({ type: 'double precision'})
-    longitude: number;
+    @Column({ type: 'double precision', nullable: true })
+    longitude: number | null;
 
     @OneToMany(() => Delivery, (delivery) => delivery.customer)
     deliveries: Delivery[];

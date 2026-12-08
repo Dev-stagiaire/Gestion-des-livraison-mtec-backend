@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { CreateDriverDto } from './dto/create-driver.dto';
 import { UpdateDriverDto } from './dto/update-driver.dto';
 import { FilterDriverDto } from './dto/filter-driver.dto';
@@ -9,16 +9,8 @@ import { Generic } from '../generic/generic.service';
 import { User } from '../user/entities/user.entity';
 import { ReferentialsService } from '../referentials/referentials.service';
 import { REFERENTIAL } from '../referentials/referential-codes.const';
-import { plainToInstance } from 'class-transformer';
-import { validate } from 'class-validator';
 import { ImportDriverRowDto } from './dto/import-drivers-csv.dto';
-
-/** Same shape as the frontend ImportResult. line = line in the CSV file (header = line 1). */
-export interface DriverCsvImportResult {
-  added: number;
-  updated: number;
-  errors: { line: number; messages: string[] }[];
-}
+import { CsvImportResult, saveCsvRows } from '../common/utils/import-csv';
 
 @Injectable()
 export class DriversService {
@@ -141,47 +133,20 @@ export class DriversService {
    * Lignes invalides, id inconnu, compte introuvable ou déjà chauffeur, matricule en double : signalés avec
    * leur numéro de ligne sans bloquer les autres lignes.
    */
-  async importFromCsv(rows: Record<string, unknown>[]): Promise<DriverCsvImportResult> {
-      const result: DriverCsvImportResult = { added: 0, updated: 0, errors: [] };
+  // rows : lignes du fichier lues par importCsv (common/utils/import-csv.ts), enregistrées par saveCsvRows
+  async importFromCsv(rows: object[]): Promise<CsvImportResult> {
+      return await saveCsvRows(rows, ImportDriverRowDto, async ({ id, email, ...fields }) => {
+          const user = await this.userRepository.findOne({ where: { email } });
+          if (!user) throw new NotFoundException(`No user account with email ${email}`);
 
-      for (const [index, raw] of rows.entries()) {
-          const line = index + 2;
-          const row = plainToInstance(ImportDriverRowDto, this.cleanCsvRow(raw));
-          const validationErrors = await validate(row, { whitelist: true });
-          if (validationErrors.length) {
-              result.errors.push({
-                  line,
-                  messages: validationErrors.flatMap((error) => Object.values(error.constraints ?? {})),
-              });
-              continue;
-          }
-
-          const user = await this.userRepository.findOne({ where: { email: row.email } });
-          if (!user) {
-              result.errors.push({ line, messages: [`No user account with email ${row.email}`] });
-              continue;
-          }
-
-          const { id, email, ...fields } = row;
           const data: CreateDriverDto = { ...fields, userId: user.id };
-          try {
-              if (id !== undefined) {
-                  await this.update(id, data);
-                  result.updated++;
-              } else {
-                  await this.create(data);
-                  result.added++;
-              }
-          } catch (error) {
-              if (error instanceof NotFoundException || error instanceof ConflictException || error instanceof BadRequestException) {
-                  result.errors.push({ line, messages: [error.message] });
-                  continue;
-              }
-              throw error;
+          if (id !== undefined) {
+              await this.update(id, data);
+              return 'updated';
           }
-      }
-
-      return result;
+          await this.create(data);
+          return 'added';
+      });
   }
 
   private async assertUserAvailable(userId: number): Promise<void> {
@@ -203,17 +168,6 @@ export class DriversService {
       if (driver) {
           throw new ConflictException(`A driver with matricule ${matricule} already exists`);
       }
-  }
-
-  /** Trims text cells and drops empty ones, so that an empty optional cell is "not provided". */
-  private cleanCsvRow(raw: Record<string, unknown>): Record<string, unknown> {
-      const row: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(raw ?? {})) {
-          const cleaned = typeof value === 'string' ? value.trim() : value;
-          if (cleaned === '' || cleaned === null || cleaned === undefined) continue;
-          row[key.trim()] = cleaned;
-      }
-      return row;
   }
 
   /** Le mot de passe (hash) et l'OTP du compte ne sortent jamais de l'API. */

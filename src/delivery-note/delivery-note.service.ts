@@ -41,6 +41,10 @@ export class DeliveryNoteService {
   private enabled = true;
   private running = false;
   private lastRunAt: Date | null;
+  // Résultat de la dernière synchro, renvoyé par syncStatus() (les erreurs ne remontent pas : appel du cron)
+  private lastError: string | null = null;
+  private synced = 0;
+  private skipped = 0;
 
   /** Statuts d'un bon : valeurs du référentiel DELIVERY_NOTE_STATUS. */
   getStatuses() {
@@ -206,12 +210,16 @@ export class DeliveryNoteService {
   //   ------------------------ Synchronisation EBP ------------------------------
 
   @Cron('*/2 * * * *')
-  async sync(){
-      if (!this.enabled || this.running) return;
+  // manual : lancée par POST sync/run, même si la synchro automatique est arrêtée
+  async sync(manual = false){
+      if ((!this.enabled && !manual) || this.running) return;
       this.running = true;
 
       try {
         this.lastRunAt = new Date();
+        this.lastError = null;
+        this.synced = 0;
+        this.skipped = 0;
         const lastUpdate = await this.deliveryNoteRepository
             .createQueryBuilder('n')
             .select('MAX(n.ebpUpdatedAt)', 'max')
@@ -226,7 +234,21 @@ export class DeliveryNoteService {
                                 sd.CustomerId AS customerCode,
                                 sd.DocumentDate AS documentDate,
                                 sd.DocumentType AS documentType,
-                                sd.sysModifiedDate AS ebpUpdatedAt
+                                sd.sysModifiedDate AS ebpUpdatedAt,
+                                sd.DeliveryDate AS deliveryDate,
+                                sd.DeliveryState AS deliveryState,
+                                sd.DeliveryAddress_Address1 AS deliveryAddress1,
+                                sd.DeliveryAddress_Address2 AS deliveryAddress2,
+                                sd.DeliveryAddress_Address3 AS deliveryAddress3,
+                                sd.DeliveryAddress_Address4 AS deliveryAddress4,
+                                sd.DeliveryAddress_ZipCode AS deliveryZipCode,
+                                sd.DeliveryAddress_City AS deliveryCity,
+                                sd.DeliveryAddress_Latitude AS deliveryLatitude,
+                                sd.DeliveryAddress_Longitude AS deliveryLongitude,
+                                sd.DeliveryContact_FirstName AS deliveryContactFirstName,
+                                sd.DeliveryContact_Name AS deliveryContactName,
+                                sd.DeliveryContact_Phone AS deliveryContactPhone,
+                                sd.DeliveryContact_CellPhone AS deliveryContactCellPhone
                                 FROM SaleDocument sd
                                 WHERE sd.DocumentType = 2
                                 AND sd.sysModifiedDate >= @0
@@ -303,6 +325,22 @@ export class DeliveryNoteService {
                 return [];
             }
             const total = totals.get(note.ebpId);
+            // Livraison saisie dans EBP en priorité ; adresse et coordonnées du client seulement si elles sont vides
+            const ebpAddress = [note.deliveryAddress1, note.deliveryAddress2, note.deliveryAddress3, note.deliveryAddress4, note.deliveryZipCode, note.deliveryCity]
+                .map((part) => (part == null ? '' : String(part).trim()))
+                .filter(Boolean)
+                .join(', ');
+            // decimal SQL Server : chaîne ou nombre ; 0 = non renseigné dans EBP
+            const latitude = Number(note.deliveryLatitude) || null;
+            const longitude = Number(note.deliveryLongitude) || null;
+            const hasEbpPosition = latitude !== null && longitude !== null;
+            const contactName = [note.deliveryContactFirstName, note.deliveryContactName]
+                .map((part) => (part == null ? '' : String(part).trim()))
+                .filter(Boolean)
+                .join(' ');
+            const contactPhone = [note.deliveryContactPhone, note.deliveryContactCellPhone]
+                .map((part) => (part == null ? '' : String(part).trim()))
+                .find(Boolean);
             return [{
                 ebpId: note.ebpId,
                 documentNumber: note.documentNumber,
@@ -312,10 +350,13 @@ export class DeliveryNoteService {
                 customerId: customer.id,
                 customerName: customer.name,
                 // Date et adresse de livraison : à défaut d'information EBP, date du document et adresse du client
-                deliveryDate: note.documentDate,
-                deliveryAddress: customer.address,
-                deliveryLatitude: customer.latitude,
-                deliveryLongitude: customer.longitude,
+                deliveryDate: note.deliveryDate ?? note.documentDate,
+                deliveryState: note.deliveryState != null ? String(note.deliveryState) : null,
+                deliveryAddress: ebpAddress || customer.address,
+                deliveryLatitude: hasEbpPosition ? latitude : customer.latitude,
+                deliveryLongitude: hasEbpPosition ? longitude : customer.longitude,
+                deliveryContact_Name: contactName || null,
+                deliveryContact_Phone: contactPhone ?? null,
                 totalWeight: total ? Math.round(total.weight * 1000) / 1000 : null,
                 totalVolume: total ? Math.round(total.volume * 1000) / 1000 : null,
                 totolNetWeight: total ? Math.round(total.netWeight * 1000) / 1000 : null,
@@ -370,8 +411,11 @@ export class DeliveryNoteService {
             }
         })
 
+        this.synced = noteEntities.length;
+        this.skipped = skipped.length;
         this.logger.log(`${noteEntities.length} bons synchronisés, ${skipped.length} ignorés (client non importé)`);
       } catch (error) {
+        this.lastError = (error as Error).message;
         this.logger.error('Synchro EBP échouée', (error as Error).stack);
       } finally {
         this.running = false;
@@ -391,7 +435,10 @@ export class DeliveryNoteService {
     return{
       enabled: this.enabled,
       running: this.running,
-      lastRunAt: this.lastRunAt
+      lastRunAt: this.lastRunAt,
+      lastError: this.lastError,
+      synced: this.synced,
+      skipped: this.skipped
     };
   }
 }

@@ -40,10 +40,10 @@ export class User extends BaseEntity{
     password_changed_at: Date;
 
 
-    @OneToOne(() => Driver)
+    @OneToOne(() => Driver, (driver) => driver.user)
     driver: Driver | null;
 
-    @OneToOne(() => Customer)
+    @OneToOne(() => Customer, (customer) => customer.user)
     customer: Customer | null;
 
 }

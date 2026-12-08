@@ -10,6 +10,7 @@ import { MailService } from '../common/mail/mail.service';
 import { Generic } from '../generic/generic.service';
 import { RoleService } from '../role/role.service';
 import { PermissionService } from '../permission/permission.service';
+import { ScopeService } from './access/scope.service';
 
 @Module({
   imports: [
@@ -26,8 +27,8 @@ import { PermissionService } from '../permission/permission.service';
       }),
     }),
   ],
-  providers: [AuthService, UserService, RoleService, MailService, Generic, PermissionService],
+  providers: [AuthService, UserService, RoleService, MailService, Generic, PermissionService, ScopeService],
   controllers: [AuthController],
-  exports: [AuthService],
+  exports: [AuthService, ScopeService],
 })
 export class AuthModule {}

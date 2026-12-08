@@ -210,6 +210,46 @@ describe('VehicleService', () => {
       expect(result[0].typeId).toBeUndefined();
     });
 
+    it('should update the vehicles whose plate is known and create the others, ignoring the external id', async () => {
+      common.findExternalServiceConfigsById.mockResolvedValue({ data: configs, total: 4 });
+      http.get.mockReturnValue(of({ data: [
+        { email: 'client@example.com', objects: [
+          { id: 99, name: 'Isuzu (M-Tec)', plate_number: '1234 TBA', statusId: 2 },
+          { id: 100, name: 'Mazda', plate_number: '5678 TBB' },
+        ] },
+      ] }));
+      const existing = buildVehicle({ id: 7, plate_number: '1234 TBA' });
+      vehicles.findOne.mockImplementation(async ({ where }: { where: { id?: number; plate_number?: string } }) =>
+        where.plate_number === '1234 TBA' || where.id === 7 ? existing : null);
+
+      await expect(service.saveVehicles(1, { customerEmail: 'client@example.com' })).resolves.toEqual({ added: 1, updated: 1, errors: [] });
+
+      // Mise à jour du véhicule 7 (pas de l'id M-Tec 99) ; son statut n'est pas effacé
+      expect(vehicles.save).toHaveBeenCalledWith(expect.objectContaining({ id: 7, name: 'Isuzu (M-Tec)', statusId: VEHICLE_STATUS('AVAILABLE') }));
+      // Création sans l'id M-Tec
+      expect(vehicles.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Mazda', plate_number: '5678 TBB' }));
+      expect(vehicles.create).not.toHaveBeenCalledWith(expect.objectContaining({ id: 100 }));
+    });
+
+    it('should skip a refused vehicle and import the next ones', async () => {
+      common.findExternalServiceConfigsById.mockResolvedValue({ data: configs, total: 4 });
+      http.get.mockReturnValue(of({ data: [
+        { email: 'client@example.com', objects: [
+          { name: 'Refusé', plate_number: '1111 TAA' },
+          { name: 'Mazda', plate_number: '5678 TBB' },
+        ] },
+      ] }));
+      // 1111 TAA : plaque d'un véhicule supprimé (withDeleted) → 409 à la création
+      vehicles.findOne.mockImplementation(async ({ where, withDeleted }: { where: { plate_number?: string }; withDeleted?: boolean }) =>
+        withDeleted && where.plate_number === '1111 TAA' ? buildVehicle({ id: 3, plate_number: '1111 TAA' }) : where.plate_number ? null : buildVehicle());
+
+      const result = await service.saveVehicles(1, { customerEmail: 'client@example.com' });
+
+      expect(result.added).toBe(1);
+      expect(result.updated).toBe(0);
+      expect(result.errors).toEqual([{ line: 1, messages: [expect.stringContaining('1111 TAA')] }]);
+    });
+
     it('should throw NotFoundException when no customer has this email', async () => {
       common.findExternalServiceConfigsById.mockResolvedValue({ data: configs, total: 4 });
       http.get.mockReturnValue(of({ data: [] }));

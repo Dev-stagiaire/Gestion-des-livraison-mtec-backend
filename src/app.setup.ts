@@ -1,5 +1,7 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import { HttpAdapterHost } from '@nestjs/core';
+import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 
 /**
  * Global application configuration, shared by main.ts and the e2e tests.
@@ -16,5 +18,7 @@ export function configureApp(app: INestApplication): INestApplication {
       whitelist: true,
     }),
   );
+  // Journal de toutes les erreurs (route, statut, message, utilisateur) : common/filters/all-exceptions.filter.ts
+  app.useGlobalFilters(new AllExceptionsFilter(app.get(HttpAdapterHost).httpAdapter));
   return app;
 }

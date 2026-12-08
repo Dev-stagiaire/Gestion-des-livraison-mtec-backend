@@ -21,6 +21,12 @@ export class FilterUserDto{
     @IsBoolean()
     isActive?: boolean;
 
+    // true : compte rattaché à une fiche chauffeur ou client ; false : ni l'une ni l'autre (compte à rattacher)
+    @IsOptional()
+    @Transform(({ value }) => (value === 'true' ? true : value === 'false' ? false : value))
+    @IsBoolean()
+    hasProfile?: boolean;
+
     @Type(() => Number)
     @IsInt()
     @Min(1)

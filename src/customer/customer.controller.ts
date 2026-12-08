@@ -1,9 +1,12 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, Query, ParseIntPipe } from '@nestjs/common';
+import { Controller, Get, Post, Body, Patch, Param, Delete, Query, ParseIntPipe, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { CustomerService } from './customer.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
 import { FilterCustomerDto } from './dto/filter-customer.dto';
-import { ImportCustomersCsvDto } from './dto/import-customers-csv.dto';
+import { CUSTOMER_CSV_REQUIRED_COLUMNS } from './dto/import-customers-csv.dto';
+import { importCsv } from '../common/utils/import-csv';
+import { Customer } from './entities/customer.entity';
 
 @Controller('customer')
 export class CustomerController {
@@ -20,10 +23,11 @@ export class CustomerController {
     return await this.customerService.importFromEbp();
   }
 
-  /** Imports the rows of a CSV file (parsed by the frontend): creation, or update when the row has an id. */
+  /** Fichier CSV (champ « file ») lu par importCsv : création, ou mise à jour quand la ligne a un id. */
   @Post('import/csv')
-  async importFromCsv(@Body() importCustomersCsvDto: ImportCustomersCsvDto) {
-    return await this.customerService.importFromCsv(importCustomersCsvDto.rows);
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024 } }))
+  async importFromCsv(@UploadedFile() file: Express.Multer.File) {
+    return await this.customerService.importFromCsv(importCsv(file, CUSTOMER_CSV_REQUIRED_COLUMNS, Customer));
   }
 
   @Get('all')

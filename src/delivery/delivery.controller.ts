@@ -22,8 +22,9 @@ export class DeliveryController {
 
   // Une seule route GET all (il y en avait deux : la première, sans filtre, l'emportait)
   @Get('all')
-  async filterDelivery(@Query() filterDeliveryDto: FilterDeliveryDto) {
-    return await this.deliveryService.filterDelivery(filterDeliveryDto);
+  // Visibilité selon le compte connecté (ScopeService) : chauffeur, client ou tout
+  async filterDelivery(@Query() filterDeliveryDto: FilterDeliveryDto, @CurrentUser() user: { sub: number }) {
+    return await this.deliveryService.filterDelivery(filterDeliveryDto, user.sub);
   }
 
   @Get('status')
@@ -32,8 +33,8 @@ export class DeliveryController {
   }
 
   @Get('find/:id')
-  async findOne(@Param('id', ParseIntPipe) id: number) {
-    return await this.deliveryService.findOne(id);
+  async findOne(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: { sub: number }) {
+    return await this.deliveryService.findOne(id, user.sub);
   }
 
   // Exigeait UPDATE_PERMISSION (permission de gestion des permissions)

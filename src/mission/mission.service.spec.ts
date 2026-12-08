@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, InternalServerErrorException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Brackets, DataSource } from 'typeorm';
+import { Brackets, DataSource, In, MoreThan } from 'typeorm';
 import { MissionService } from './mission.service';
 import { Mission } from './entities/mission.entity';
 import { MissionValidation } from './entities/mission-validation.entity';
@@ -15,6 +15,9 @@ import { ReferentialsService } from '../referentials/referentials.service';
 import { REFERENTIAL } from '../referentials/referential-codes.const';
 import { refId, referentialsServiceMock } from '../referentials/testing/referentials.mock';
 import { FilterMissionDto } from './dto/filter-mission.dto';
+import { ScopeService } from '../auth/access/scope.service';
+import { DeliveryService } from '../delivery/delivery.service';
+import { Route } from './entities/route.entity';
 
 const TZ = 'Indian/Antananarivo';
 
@@ -46,11 +49,12 @@ const loaded = (weight: number, volume: number, overrides: Partial<Delivery> = {
 
 describe('MissionService', () => {
   let service: MissionService;
+  let deliveryService: { create: jest.Mock; createRoute: jest.Mock; restoreAbandoned: jest.Mock };
   let missions: {
     create: jest.Mock; save: jest.Mock; findOne: jest.Mock; findOneBy: jest.Mock; find: jest.Mock;
-    update: jest.Mock; softDelete: jest.Mock; createQueryBuilder: jest.Mock;
+    update: jest.Mock; softDelete: jest.Mock; createQueryBuilder: jest.Mock; findAndCount: jest.Mock;
   };
-  let deliveries: { existsBy: jest.Mock; findAndCount: jest.Mock };
+  let deliveries: { existsBy: jest.Mock; findAndCount: jest.Mock; find: jest.Mock };
   let validations: { existsBy: jest.Mock; create: jest.Mock; save: jest.Mock; findAndCount: jest.Mock };
   let referentials: ReturnType<typeof referentialsServiceMock>;
   let repositories: Map<unknown, Record<string, jest.Mock>>;
@@ -66,6 +70,7 @@ describe('MissionService', () => {
   };
   let manager: {
     findOne: jest.Mock; find: jest.Mock; save: jest.Mock; create: jest.Mock; update: jest.Mock; createQueryBuilder: jest.Mock;
+    findOneBy: jest.Mock; delete: jest.Mock; softDelete: jest.Mock; decrement: jest.Mock;
   };
 
   beforeEach(async () => {
@@ -87,6 +92,10 @@ describe('MissionService', () => {
         Array.isArray(value) ? value.map((item, index) => ({ ...item, id: 200 + index })) : value),
       create: jest.fn((_entity: unknown, value: object) => Object.assign(new Delivery(), value)),
       update: jest.fn().mockResolvedValue({ affected: 1 }),
+      findOneBy: jest.fn().mockResolvedValue(null),
+      delete: jest.fn().mockResolvedValue({ affected: 1 }),
+      softDelete: jest.fn().mockResolvedValue({ affected: 1 }),
+      decrement: jest.fn().mockResolvedValue({ affected: 1 }),
       createQueryBuilder: jest.fn(() => {
         const qb: Record<string, jest.Mock> = {};
         for (const method of ['select', 'where']) qb[method] = jest.fn().mockReturnValue(qb);
@@ -104,8 +113,9 @@ describe('MissionService', () => {
       update: jest.fn().mockResolvedValue({ affected: 1 }),
       softDelete: jest.fn().mockResolvedValue({ affected: 1 }),
       createQueryBuilder: jest.fn(),
+      findAndCount: jest.fn().mockResolvedValue([[], 0]),
     };
-    deliveries = { existsBy: jest.fn().mockResolvedValue(false), findAndCount: jest.fn().mockResolvedValue([[], 0]) };
+    deliveries = { existsBy: jest.fn().mockResolvedValue(false), findAndCount: jest.fn().mockResolvedValue([[], 0]), find: jest.fn().mockResolvedValue([]) };
     validations = {
       existsBy: jest.fn().mockResolvedValue(false),
       create: jest.fn((data: Partial<MissionValidation>) => Object.assign(new MissionValidation(), data)),
@@ -113,9 +123,12 @@ describe('MissionService', () => {
       findAndCount: jest.fn().mockResolvedValue([[], 0]),
     };
     referentials = referentialsServiceMock();
+    deliveryService = {
+      create: jest.fn().mockResolvedValue({}), createRoute: jest.fn().mockResolvedValue(undefined), restoreAbandoned: jest.fn().mockResolvedValue(new Map()),
+    };
     repositories = new Map<unknown, Record<string, jest.Mock>>([
-      [DeliveryNote, { findBy: jest.fn(async () => state.notes) }],
-      [Vehicle, { existsBy: jest.fn().mockResolvedValue(true) }],
+      [DeliveryNote, { findBy: jest.fn(async () => state.notes), find: jest.fn(async () => state.notes), update: jest.fn().mockResolvedValue({ affected: 1 }) }],
+      [Vehicle, { existsBy: jest.fn().mockResolvedValue(true), findOneBy: jest.fn(async () => buildMission().vehicle ?? null) }],
     ]);
     const dataSource = {
       transaction: jest.fn(async (work: (m: typeof manager) => unknown) => work(manager)),
@@ -133,6 +146,9 @@ describe('MissionService', () => {
         { provide: getRepositoryToken(Delivery), useValue: deliveries },
         { provide: getRepositoryToken(MissionValidation), useValue: validations },
         { provide: ReferentialsService, useValue: referentials },
+        // Visibilité : compte « all » (administration) ; les cas chauffeur / client sont testés en e2e (mission-scope)
+        { provide: ScopeService, useValue: { getScope: jest.fn().mockResolvedValue({ type: 'all' }) } },
+        { provide: DeliveryService, useValue: deliveryService },
       ],
     }).compile();
 
@@ -157,6 +173,43 @@ describe('MissionService', () => {
       await expect(service.create({ driverId: 12, vehicleId: 99, date: '2026-12-03' })).rejects.toBeInstanceOf(NotFoundException);
     });
 
+    it('should create one delivery per received note, with the customer only for the null contact fields', async () => {
+      // Le bon 9 n'est pas « Reçu » : absent du résultat de la requête filtrée sur le statut, donc ignoré
+      state.notes = [buildNote(10, 100, 1, { deliveryContact_Name: 'Rakoto', deliveryContact_Phone: null })];
+      await service.create({ driverId: 12, vehicleId: 7, date: '2026-12-03', deliveryNoteIds: [9, 10] });
+
+      expect(deliveryService.create).toHaveBeenCalledTimes(1);
+      expect(deliveryService.create).toHaveBeenCalledWith({
+        missionId: 3, deliveryNoteId: 10, customerId: 5, priority: 2,
+        recipientName: 'Rakoto', recipientPhone: '034',
+        recipientAddressLatitude: -18.9, recipientAddressLongitude: 47.5,
+        Delivery_address: 'Analakely',
+      });
+      expect(repositories.get(DeliveryNote)?.update).toHaveBeenCalledWith(
+        { id: 10 }, { status: refId(REFERENTIAL.DELIVERY_NOTE_STATUS, 'PLANNED') },
+      );
+    });
+
+    it('should plan each note as soon as its delivery is created, even if a later delivery fails', async () => {
+      state.notes = [buildNote(10, 100, 1), buildNote(11, 100, 1)];
+      deliveryService.create.mockResolvedValueOnce({}).mockRejectedValueOnce(new NotFoundException('Customer 5 not found'));
+
+      await expect(service.create({ driverId: 12, vehicleId: 7, date: '2026-12-03', deliveryNoteIds: [10, 11] }))
+        .rejects.toBeInstanceOf(NotFoundException);
+
+      const update = repositories.get(DeliveryNote)?.update;
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(update).toHaveBeenCalledWith({ id: 10 }, { status: refId(REFERENTIAL.DELIVERY_NOTE_STATUS, 'PLANNED') });
+    });
+
+    it('should create nothing when the selected notes do not fit in the vehicle', async () => {
+      state.notes = [buildNote(10, 999999, 1)];
+      await expect(service.create({ driverId: 12, vehicleId: 7, date: '2026-12-03', deliveryNoteIds: [10] }))
+        .rejects.toBeInstanceOf(UnprocessableEntityException);
+      expect(missions.save).not.toHaveBeenCalled();
+      expect(deliveryService.create).not.toHaveBeenCalled();
+    });
+
     it('should throw InternalServerErrorException when the PLANNED status is missing from the referentials', async () => {
       referentials.getValueId.mockRejectedValue(new InternalServerErrorException('missing'));
       await expect(service.create({ driverId: 12, vehicleId: 7, date: '2026-12-03' })).rejects.toBeInstanceOf(InternalServerErrorException);
@@ -173,7 +226,7 @@ describe('MissionService', () => {
 
       const result = await service.filterMissions(Object.assign(new FilterMissionDto(), {
         limit: 10, offset: 0, searchTerm: 'MIS', statusId: 2, driverId: 12, startDate: '2026-12-01', endDate: '2026-12-31', isClosed: false,
-      }));
+      }), 34);
 
       expect(qb.andWhere).toHaveBeenCalledWith(expect.any(Brackets), { searchTerm: '%MIS%' });
       expect(qb.andWhere).toHaveBeenCalledWith('s.id = :statusId', { statusId: 2 });
@@ -185,7 +238,111 @@ describe('MissionService', () => {
     });
   });
 
+  describe('getMissionsAssignToDriver', () => {
+    it('should find the missions of the driver linked to the connected account, with their deliveries in order', async () => {
+      const mission = buildMission();
+      missions.findAndCount.mockResolvedValueOnce([[mission], 1]);
+
+      await expect(service.getMissionsAssignToDriver(34)).resolves.toEqual({ data: [mission], count: 1 });
+      expect(missions.findAndCount).toHaveBeenCalledWith(expect.objectContaining({
+        where: { driver: { userId: 34 } },
+        relations: expect.objectContaining({ vehicle: true, status: true, deliveries: true }),
+        order: expect.objectContaining({ deliveries: { rank: 'ASC' } }),
+      }));
+    });
+  });
+
+  describe('findOne (estimations)', () => {
+    const route = (deliveryId: number, distance: number, duration: number) =>
+      Object.assign(new Route(), { deliveryId, distance, duration, delivery: Object.assign(new Delivery(), { id: deliveryId }) });
+
+    it('should compute the estimations from the routes and the vehicle consumption, and save them', async () => {
+      missions.findOne.mockResolvedValue(buildMission({
+        routes: [route(21, 800, 120), route(22, 3000, 420)], vehicle: buildVehicle({ consommation: '12,5' }),
+      }));
+      // 800 + 3000 m, 120 + 420 s ; 3,8 km à 12,5 L/100 km = 0,475 L
+      await expect(service.findOne(3)).resolves.toEqual(expect.objectContaining({ estimatedDistanceKm: 3.8, estimatedDurationMin: 9, estimatedFuelL: 0.5 }));
+      expect(missions.update).toHaveBeenCalledWith(3, { estimatedDistanceKm: 3.8, estimatedDurationMin: 9, estimatedFuelL: 0.5 });
+    });
+
+    it('should leave the fuel at 0 without a readable consumption and not save unchanged estimations', async () => {
+      missions.findOne.mockResolvedValue(buildMission({
+        routes: [route(21, 800, 120)], vehicle: buildVehicle({ consommation: '' }),
+        estimatedDistanceKm: 0.8, estimatedDurationMin: 2, estimatedFuelL: 0,
+      }));
+      await expect(service.findOne(3)).resolves.toEqual(expect.objectContaining({ estimatedFuelL: 0 }));
+      expect(missions.update).not.toHaveBeenCalled();
+    });
+
+    it('should ignore the route of a deleted delivery', async () => {
+      missions.findOne.mockResolvedValue(buildMission({
+        routes: [route(21, 800, 120), Object.assign(new Route(), { deliveryId: 22, distance: 3000, duration: 420, delivery: null })],
+        vehicle: buildVehicle({ consommation: '' }),
+      }));
+      const mission = await service.findOne(3);
+      expect(mission.routes).toHaveLength(1);
+      expect(mission.estimatedDistanceKm).toBe(0.8);
+    });
+  });
+
+  describe('recalculateRoutes', () => {
+    it('should delete the legs of the mission and chain them again in the order of the ranks', async () => {
+      const first = Object.assign(new Delivery(), { id: 21, rank: 1 });
+      const second = Object.assign(new Delivery(), { id: 22, rank: 2 });
+      deliveries.find.mockResolvedValue([first, second]);
+      deliveryService.createRoute.mockRejectedValueOnce(new Error('ECONNREFUSED'));   // échec journalisé, la suite continue
+
+      await service.recalculateRoutes(3);
+
+      expect(manager.delete).toHaveBeenCalledWith(Route, { missionId: 3 });
+      expect(deliveries.find).toHaveBeenCalledWith({ where: { missionId: 3 }, order: { rank: 'ASC' } });
+      expect(deliveryService.createRoute).toHaveBeenNthCalledWith(1, expect.objectContaining({ id: 3 }), first);
+      expect(deliveryService.createRoute).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: 3 }), second);
+      expect(missions.findOne).toHaveBeenCalled();
+    });
+
+    it('should refuse a closed mission (409)', async () => {
+      missions.findOneBy.mockResolvedValue(buildMission({ isClosed: true }));
+      await expect(service.recalculateRoutes(3)).rejects.toBeInstanceOf(ConflictException);
+      expect(manager.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('abandonDelivery', () => {
+    it('should set the delivery note back to received, remove the delivery and its leg, shift the ranks and chain the next leg', async () => {
+      manager.findOneBy
+        .mockResolvedValueOnce(Object.assign(new Delivery(), { id: 21, missionId: 3, rank: 2, deliveryNoteId: 41, isClosed: false }))
+        .mockResolvedValueOnce(Object.assign(new Delivery(), { id: 22, missionId: 3, rank: 3 }));
+
+      await service.abandonDelivery(3, 21);
+
+      expect(manager.update).toHaveBeenCalledWith(DeliveryNote, { id: 41 }, { status: refId(REFERENTIAL.DELIVERY_NOTE_STATUS, 'RECEIVED') });
+      expect(manager.delete).toHaveBeenCalledWith(Route, { deliveryId: In([21, 22]) });
+      expect(manager.softDelete).toHaveBeenCalledWith(Delivery, 21);
+      expect(manager.decrement).toHaveBeenCalledWith(Delivery, { missionId: 3, rank: MoreThan(2) }, 'rank', 1);
+      expect(manager.update).toHaveBeenCalledWith(Mission, 3, expect.objectContaining({ totalWeightKg: expect.any(Number) }));
+      // La suivante prend le rang 2 : son tronçon repart de la livraison de rang 1 (ou du départ)
+      expect(deliveryService.createRoute).toHaveBeenCalledWith(expect.objectContaining({ id: 3 }), expect.objectContaining({ id: 22, rank: 2 }));
+    });
+
+    it('should not chain any leg when the last delivery is abandoned', async () => {
+      manager.findOneBy.mockResolvedValueOnce(Object.assign(new Delivery(), { id: 21, missionId: 3, rank: 2, deliveryNoteId: null, isClosed: false }));
+      await service.abandonDelivery(3, 21);
+      expect(manager.delete).toHaveBeenCalledWith(Route, { deliveryId: In([21]) });
+      expect(manager.update).not.toHaveBeenCalledWith(DeliveryNote, expect.anything(), expect.anything());
+      expect(deliveryService.createRoute).not.toHaveBeenCalled();
+    });
+
+    it('should refuse a delivery that is not in the mission (404) or closed (409)', async () => {
+      await expect(service.abandonDelivery(3, 99)).rejects.toBeInstanceOf(NotFoundException);
+      manager.findOneBy.mockResolvedValueOnce(Object.assign(new Delivery(), { id: 21, missionId: 3, rank: 1, isClosed: true }));
+      await expect(service.abandonDelivery(3, 21)).rejects.toBeInstanceOf(ConflictException);
+      expect(manager.softDelete).not.toHaveBeenCalled();
+    });
+  });
+
   describe('update / remove', () => {
+
     it('should refuse to update a closed mission', async () => {
       missions.findOneBy.mockResolvedValue(buildMission({ isClosed: true }));
       await expect(service.update(3, { observation: 'x' })).rejects.toBeInstanceOf(ConflictException);
@@ -225,6 +382,20 @@ describe('MissionService', () => {
       ]);
       expect(manager.update).toHaveBeenCalledWith(DeliveryNote, expect.anything(), { status: refId(REFERENTIAL.DELIVERY_NOTE_STATUS, 'PLANNED') });
       expect(result.total).toBe(2);
+      // Itinéraire, rangs et estimations de chaque livraison ajoutée, après la transaction
+      expect(deliveryService.createRoute).toHaveBeenCalledTimes(2);
+      expect(deliveryService.createRoute).toHaveBeenCalledWith(expect.objectContaining({ id: 3 }), expect.objectContaining({ deliveryNoteId: 42 }));
+    });
+
+    it('should reuse the abandoned delivery of a delivery note planned again (same id and reference)', async () => {
+      state.notes = [buildNote(41, 300, 2)];
+      deliveryService.restoreAbandoned.mockResolvedValue(new Map([[41, 15]]));
+
+      await service.addDeliveryNote(3, [41]);
+
+      expect(deliveryService.restoreAbandoned).toHaveBeenCalledWith(manager, [41]);
+      expect(manager.save).toHaveBeenCalledWith(Delivery, [expect.objectContaining({ id: 15, deliveryNoteId: 41, rank: 3, missionId: 3 })]);
+      expect(manager.save).toHaveBeenCalledWith(Delivery, [expect.not.objectContaining({ reference: expect.anything() })]);
     });
 
     it('should refuse everything with 422 and list the notes that still fit', async () => {
@@ -235,6 +406,7 @@ describe('MissionService', () => {
       const error = await service.addDeliveryNote(3, [41, 42, 43]).catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(UnprocessableEntityException);
+      expect(deliveryService.createRoute).not.toHaveBeenCalled();
       expect((error as UnprocessableEntityException).getResponse()).toEqual(expect.objectContaining({
         fittingDeliveryNoteIds: [41, 43],
         rejectedDeliveryNoteIds: [42],
@@ -395,6 +567,20 @@ describe('MissionService', () => {
       buildMission({ driver: { id: 12, userId: 34 } as Mission['driver'], departureTime: null, returnTime: null, ...overrides });
     const event = (minutesAgo = 10) => ({
       occurredAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(), latitude: -18.9086, longitude: 47.5255,
+    });
+
+    // Planning validé (validation delivery_plan) : condition du départ
+    beforeEach(() => validations.existsBy.mockResolvedValue(true));
+
+    it('should refuse the departure while the delivery plan is not validated (409)', async () => {
+      validations.existsBy.mockResolvedValue(false);
+      missions.findOne.mockResolvedValueOnce(ownMission());
+
+      await expect(service.eventMission('departure', 3, event(), 34)).rejects.toThrow(
+        new ConflictException("La mission MIS-1 ne peut pas démarrer tant que son planning n'est pas validé"),
+      );
+      expect(validations.existsBy).toHaveBeenCalledWith({ missionId: 3, type: 'delivery_plan' });
+      expect(missions.update).not.toHaveBeenCalled();
     });
 
     it('should record the departure and put the mission on route', async () => {

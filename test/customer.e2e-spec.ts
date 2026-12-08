@@ -230,7 +230,7 @@ describe('Customer endpoints (e2e)', () => {
   });
 
   describe('POST /customer/import/csv', () => {
-    // CSV rows as sent by the frontend: every cell is a string.
+    // Lignes du fichier : chaque cellule est du texte
     const csvRow = (overrides: Record<string, string> = {}) => ({
       civility: 'Mme',
       name: `CSV ${tag}`,
@@ -245,8 +245,13 @@ describe('Customer endpoints (e2e)', () => {
       longitude: '47.52',
       ...overrides,
     });
-    const importCsv = (body: unknown) =>
-      request(app.getHttpServer()).post('/customer/import/csv').set(auth()).send(body as object);
+    // Fichier CSV (séparateur « ; ») : colonnes = toutes les clés des lignes
+    const toCsv = (rows: Record<string, string>[]) => {
+      const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+      return [columns.join(';'), ...rows.map((row) => columns.map((column) => row[column] ?? '').join(';'))].join('\r\n');
+    };
+    const importCsv = (rows: Record<string, string>[], fileName = 'customers.csv') =>
+      request(app.getHttpServer()).post('/customer/import/csv').set(auth()).attach('file', Buffer.from(toCsv(rows)), fileName);
     const trackByEmail = async (...emails: string[]) => {
       const rows = await customers.find({ where: { email: In(emails) } });
       createdCustomerIds.push(...rows.map((r) => r.id));
@@ -255,9 +260,9 @@ describe('Customer endpoints (e2e)', () => {
 
     it('should create the valid rows, report the invalid ones with their CSV line, and store numbers', async () => {
       const ok = `csv.ok.${tag}@example.test`;
-      const res = await importCsv({
-        rows: [csvRow({ email: ok }), csvRow({ email: 'not-an-email' }), csvRow({ email: `csv.nolat.${tag}@example.test`, latitude: '' })],
-      }).expect(201);
+      const res = await importCsv([
+        csvRow({ email: ok }), csvRow({ email: 'not-an-email' }), csvRow({ email: `csv.nolat.${tag}@example.test`, latitude: '' }),
+      ]).expect(201);
       const stored = await trackByEmail(ok, 'not-an-email', `csv.nolat.${tag}@example.test`);
 
       expect(res.body.added).toBe(1);
@@ -270,9 +275,9 @@ describe('Customer endpoints (e2e)', () => {
     it('should update the customer identified by the id column and keep fields left empty', async () => {
       const customer = await insertCustomer({ company: 'M-Tec' });
 
-      const res = await importCsv({
-        rows: [csvRow({ id: String(customer.id), email: customer.email, city: 'Toamasina', company: '' })],
-      }).expect(201);
+      const res = await importCsv([
+        csvRow({ id: String(customer.id), email: customer.email, city: 'Toamasina', company: '' }),
+      ]).expect(201);
 
       expect(res.body).toEqual({ added: 0, updated: 1, errors: [] });
       await expect(customers.findOneBy({ id: customer.id })).resolves.toMatchObject({
@@ -285,9 +290,9 @@ describe('Customer endpoints (e2e)', () => {
       const missingId = await missingCustomerId();
       const email = `csv.dup.${tag}@example.test`;
 
-      const res = await importCsv({
-        rows: [csvRow({ id: String(missingId) }), csvRow({ email }), csvRow({ email })],
-      }).expect(201);
+      const res = await importCsv([
+        csvRow({ id: String(missingId) }), csvRow({ id: '', email }), csvRow({ id: '', email }),
+      ]).expect(201);
       await trackByEmail(email);
 
       expect(res.body).toEqual({
@@ -300,26 +305,28 @@ describe('Customer endpoints (e2e)', () => {
       });
     });
 
-    it('should accept a file of 1000 rows (body larger than the 100 kB Express default)', async () => {
+    it('should accept a file of 1000 rows', async () => {
       const rows = Array.from({ length: 1000 }, () => csvRow({ email: 'invalid', address: 'x'.repeat(100) }));
 
-      const res = await importCsv({ rows }).expect(201);
+      const res = await importCsv(rows).expect(201);
 
       expect(res.body.errors).toHaveLength(1000);
     });
 
-    it.each([
-      ['rows is missing', {}],
-      ['rows is empty', { rows: [] }],
-      ['rows is not an array', { rows: 'name;email' }],
-      ['a row is not an object', { rows: ['name;email'] }],
-      ['there are more than 1000 rows', { rows: Array.from({ length: 1001 }, () => ({})) }],
-    ])('should return 400 when %s', async (_label, body) => {
-      await importCsv(body).expect(400);
+    it('should return 400 when the file is missing, not a .csv, empty, too long, or a required column is missing', async () => {
+      await request(app.getHttpServer()).post('/customer/import/csv').set(auth()).expect(400);
+      await importCsv([csvRow()], 'customers.txt').expect(400);
+      await request(app.getHttpServer()).post('/customer/import/csv').set(auth())
+        .attach('file', Buffer.from(Object.keys(csvRow()).join(';')), 'customers.csv').expect(400);
+      await importCsv(Array.from({ length: 1001 }, () => csvRow())).expect(400);
+      const { email, ...withoutEmail } = csvRow();
+      const res = await importCsv([withoutEmail]).expect(400);
+      expect(res.body.message).toBe('Missing columns: email');
     });
 
     it('should return 401 without token', async () => {
-      await request(app.getHttpServer()).post('/customer/import/csv').send({ rows: [csvRow()] }).expect(401);
+      await request(app.getHttpServer()).post('/customer/import/csv')
+        .attach('file', Buffer.from(toCsv([csvRow()])), 'customers.csv').expect(401);
     });
   });
 

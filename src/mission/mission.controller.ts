@@ -6,6 +6,7 @@ import { FilterMissionDto } from './dto/filter-mission.dto';
 import { AddDeliveryNotesDto } from './dto/add-delivery-notes.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { DeliveryEventDto } from '../delivery/dto/delivery-event.dto';
+import { AuthorizedRoles } from '../common/decorators/roles.decorator';
 
 // Chemins alignés sur Http/MissionRequest.http (les routes avec @Param('id') n'avaient pas de :id)
 @Controller('mission')
@@ -20,8 +21,9 @@ export class MissionController {
   }
 
   @Get('all')
-  async findAll(@Query() filterMissionDto: FilterMissionDto) {
-    return await this.missionService.filterMissions(filterMissionDto);
+  // Visibilité selon le compte connecté (ScopeService) : chauffeur, client ou tout
+  async findAll(@Query() filterMissionDto: FilterMissionDto, @CurrentUser() user: { sub: number }) {
+    return await this.missionService.filterMissions(filterMissionDto, user.sub);
   }
 
   @Get('status')
@@ -42,13 +44,20 @@ export class MissionController {
   }
 
   @Get('find/:id')
-  async findOne(@Param('id', ParseIntPipe) id: number) {
-    return await this.missionService.findOne(id);
+  async findOne(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: { sub: number }) {
+    return await this.missionService.findOne(id, user.sub);
+  }
+
+
+  @AuthorizedRoles('DRIVER')
+  @Get('find/assign/to')
+  async getMissionsAssignToDriver(@CurrentUser() user: { sub: number}) {
+    return await this.missionService. getMissionsAssignToDriver(user.sub);
   }
 
   @Get(':id/validations')
-  async getValidations(@Param('id', ParseIntPipe) id: number) {
-    return await this.missionService.getMissionValidations(id);
+  async getValidations(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: { sub: number }) {
+    return await this.missionService.getMissionValidations(id, user.sub);
   }
 
   @Patch(':id')
@@ -62,8 +71,8 @@ export class MissionController {
   }
 
   @Get('all/deliveries/:id')
-  async getMissionDeliveries(@Param('id', ParseIntPipe) id: number){
-     return await this.missionService.getMissionDeliveries(id);
+  async getMissionDeliveries(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: { sub: number }){
+     return await this.missionService.getMissionDeliveries(id, user.sub);
   }
 
   /**
@@ -73,6 +82,18 @@ export class MissionController {
   @Post(':id/delivery-notes')
   async addDeliveryNotes(@Param('id', ParseIntPipe) missionId: number, @Body() addDeliveryNotesDto: AddDeliveryNotesDto){
      return await this.missionService.addDeliveryNote(missionId, addDeliveryNotesDto.deliveryNoteIds);
+  }
+
+  /** Recalcule les tronçons de la tournée et les estimations depuis les données en base ; renvoie la mission. */
+  @Post(':id/routes')
+  async recalculateRoutes(@Param('id', ParseIntPipe) missionId: number){
+     return await this.missionService.recalculateRoutes(missionId);
+  }
+
+  /** Abandonne une livraison de la mission : bon de livraison « reçu », livraison retirée, tournée recalculée. */
+  @Delete(':id/deliveries/:deliveryId')
+  async abandonDelivery(@Param('id', ParseIntPipe) missionId: number, @Param('deliveryId', ParseIntPipe) deliveryId: number){
+     return await this.missionService.abandonDelivery(missionId, deliveryId);
   }
 
   /** Rattache une livraison existante à la mission (en fin de tournée). */

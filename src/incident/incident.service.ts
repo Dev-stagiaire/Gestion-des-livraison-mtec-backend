@@ -3,7 +3,7 @@ import { CreateIncidentDto } from './dto/create-incident.dto';
 import { UpdateIncidentDto } from './dto/update-incident.dto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Incident } from './entities/incident.entity';
-import { Brackets, Repository } from 'typeorm';
+import { Brackets, Repository, SelectQueryBuilder } from 'typeorm';
 import { FilterIncidentDto } from './dto/filter-incident.dto';
 import { IncidentAttachement } from './entities/incident-attachement.entity';
 import { unlink } from 'fs/promises';
@@ -15,6 +15,8 @@ import { getFile } from '../common/utils/file.util';
 import { DEFAULT_MAX_ATTACHEMENT } from './incident-type.const';
 import { ReferentialsService } from '../referentials/referentials.service';
 import { REFERENTIAL } from '../referentials/referential-codes.const';
+import { ScopeService } from '../auth/access/scope.service';
+import { Scope } from '../auth/access/scope.types';
 
 @Injectable()
 export class IncidentService {
@@ -33,6 +35,8 @@ export class IncidentService {
     private readonly timezoneService: TimezoneService,
 
     private readonly referentialsService: ReferentialsService,
+
+    private readonly scopeService: ScopeService,
   ){}
 
   /** Types d'incident : valeurs du référentiel INCIDENT_TYPE. */
@@ -64,6 +68,7 @@ export class IncidentService {
           latitude: createIncidentDto.latitude,
           longitude: createIncidentDto.longitude,
           description: createIncidentDto.description,
+          signature: createIncidentDto.signature,
       }));
       return await this.findOne(saved.id);
   }
@@ -109,13 +114,19 @@ export class IncidentService {
   }
 
   /** Chemin et type MIME de la photo, pour la renvoyer au navigateur. */
-  async getAttachementFile(attachementId: number) {
+  async getAttachementFile(attachementId: number, userId: number) {
       const attachement = await this.attachementRepository.findOneBy({ id: attachementId });
       if (!attachement) throw new NotFoundException(`Attachement ${attachementId} not found`);
+      // Photo d'un incident hors de la visibilité du compte connecté : 404
+      const scope = await this.scopeService.getScope(userId);
+      if (!(await this.isVisible(attachement.incidentId, scope))) throw new NotFoundException(`Attachement ${attachementId} not found`);
       return { path: getFile(attachement.fileName), mimeType: attachement.mimeType };
   }
 
-  async filterIncidents(filterIncidentDto: FilterIncidentDto) {
+  /** Visibilité (ScopeService) : chauffeur → incidents des livraisons de ses missions ; client → de ses livraisons. */
+  async filterIncidents(filterIncidentDto: FilterIncidentDto, userId: number) {
+
+      const scope = await this.scopeService.getScope(userId);
 
       const searchTerm = filterIncidentDto.searchTerm?.trim();
       const { type, deliveryId, startDate, endDate, limit, offset } = filterIncidentDto;
@@ -124,6 +135,9 @@ export class IncidentService {
                                                 .leftJoinAndSelect('i.delivery', 'd')
                                                 .leftJoinAndSelect('d.deliveryNote', 'dn')
                                                 .leftJoinAndSelect('i.attachements', 'a');
+
+      // Visibilité d'abord (andWhere) : les OR de la recherche restent dans leur Brackets
+      this.applyIncidentScope(baseQuery, scope);
 
       if (searchTerm) {
           // Colonnes qualifiées (« descriprtion » et d.customerName n'existaient pas)
@@ -168,7 +182,15 @@ export class IncidentService {
       }
   }
 
-  async findOne(id: number) {
+  /**
+   * userId : compte connecté (routes de lecture), incident hors de sa visibilité : 404.
+   * Sans userId : appels internes (après signalement, modification…), sans restriction.
+   */
+  async findOne(id: number, userId?: number) {
+      if (userId !== undefined && !(await this.isVisible(id, await this.scopeService.getScope(userId)))) {
+        throw new NotFoundException(`Incident ${id} not found`);
+      }
+
       const incident = await this.incidentRepository.findOne({
         where: { id },
         relations: { delivery: { deliveryNote: true }, attachements: true },
@@ -179,7 +201,13 @@ export class IncidentService {
       return incident;
   }
 
-  async findByDeliveryId(deliveryId: number){
+  /** Incidents d'une livraison ; livraison hors de la visibilité du compte connecté : 404 (et non une liste vide). */
+  async findByDeliveryId(deliveryId: number, userId: number){
+
+      const scope = await this.scopeService.getScope(userId);
+      if (!(await this.isDeliveryVisible(deliveryId, scope))) {
+        throw new NotFoundException(`Delivery ${deliveryId} not found`);
+      }
 
       const [data, total] = await this.incidentRepository.findAndCount({
         where: { deliveryId },
@@ -188,6 +216,47 @@ export class IncidentService {
       });
 
       return {data, total};
+  }
+
+  //   ------------------------ Visibilité (ScopeService) ------------------------------
+
+  // Livraisons visibles : chauffeur → livraisons de ses missions ; client → ses livraisons
+  private visibleDeliveries(scope: Scope): { sql: string; parameters: Record<string, number> } | undefined {
+      if (scope.type === 'driver') {
+          return {
+              sql: 'SELECT sd.id FROM delivery sd INNER JOIN mission sm ON sm.id = sd.mission_id WHERE sm.driver_id = :scopeDriverId',
+              parameters: { scopeDriverId: scope.driverId },
+          };
+      }
+      if (scope.type === 'customer') {
+          return {
+              sql: 'SELECT sd.id FROM delivery sd WHERE sd.customer_id = :scopeCustomerId',
+              parameters: { scopeCustomerId: scope.customerId },
+          };
+      }
+      return undefined;
+  }
+
+  /** Incidents des livraisons visibles ; all : aucune restriction. */
+  private applyIncidentScope(query: SelectQueryBuilder<Incident>, scope: Scope) {
+      const deliveries = this.visibleDeliveries(scope);
+      if (deliveries) query.andWhere(`i.deliveryId IN (${deliveries.sql})`, deliveries.parameters);
+  }
+
+  private async isVisible(incidentId: number, scope: Scope): Promise<boolean> {
+      if (scope.type === 'all') return true;
+      const query = this.incidentRepository.createQueryBuilder('i').where('i.id = :incidentId', { incidentId });
+      this.applyIncidentScope(query, scope);
+      return (await query.getCount()) > 0;
+  }
+
+  private async isDeliveryVisible(deliveryId: number, scope: Scope): Promise<boolean> {
+      const deliveries = this.visibleDeliveries(scope);
+      if (!deliveries) return true;
+      const query = this.deliveryRepository.createQueryBuilder('d')
+                                            .where('d.id = :deliveryId', { deliveryId })
+                                            .andWhere(`d.id IN (${deliveries.sql})`, deliveries.parameters);
+      return (await query.getCount()) > 0;
   }
 
   async update(id: number, updateIncidentDto: UpdateIncidentDto) {

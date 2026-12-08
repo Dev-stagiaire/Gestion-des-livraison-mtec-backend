@@ -464,12 +464,10 @@ describe('CustomerService', () => {
       expect(repository.upsert).not.toHaveBeenCalled();
     });
 
-    it('should skip and report customers without a name, an EBP id or GPS coordinates', async () => {
+    it('should skip and report customers without a name or an EBP id', async () => {
       mockLastImport(null);
       ebp.query.mockResolvedValue([
         ebpRow({ ebpId: 'NO-NAME', name: '   ' }),
-        ebpRow({ ebpId: 'NO-LAT', latitude: null }),
-        ebpRow({ ebpId: 'NO-LNG', longitude: null }),
         ebpRow({ ebpId: '' }),
         ebpRow({ ebpId: 'OK' }),
       ]);
@@ -480,12 +478,24 @@ describe('CustomerService', () => {
         imported: 1,
         skipped: [
           { ebpId: 'NO-NAME', reason: 'missing name' },
-          { ebpId: 'NO-LAT', reason: 'missing GPS coordinates' },
-          { ebpId: 'NO-LNG', reason: 'missing GPS coordinates' },
           { ebpId: '', reason: 'missing EBP id' },
         ],
       });
       expect(repository.upsert.mock.calls[0][0].map((c: Customer) => c.ebpId)).toEqual(['OK']);
+    });
+
+    it('should import customers without GPS coordinates with null coordinates', async () => {
+      mockLastImport(null);
+      ebp.query.mockResolvedValue([
+        ebpRow({ ebpId: 'NO-LAT', latitude: null }),
+        ebpRow({ ebpId: 'NO-LNG', longitude: null }),
+      ]);
+
+      await expect(service.importFromEbp()).resolves.toEqual({ imported: 2, skipped: [] });
+      expect(repository.upsert.mock.calls[0][0]).toEqual([
+        expect.objectContaining({ ebpId: 'NO-LAT', latitude: null, longitude: null }),
+        expect.objectContaining({ ebpId: 'NO-LNG', latitude: null, longitude: null }),
+      ]);
     });
 
     it('should import coordinates equal to 0', async () => {
@@ -525,11 +535,10 @@ describe('CustomerService', () => {
   });
 
   describe('importFromCsv', () => {
-    // A CSV row: every value is a string, as produced by the frontend parser.
+    // Ligne lue par importCsv (common/utils/import-csv.ts) : valeurs en texte, cellules vides déjà retirées
     const csvRow = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
       civility: 'M.',
       name: 'Rakoto',
-      company: '',
       phone: '0340000000',
       email: 'rakoto@example.com',
       address: 'Lot II A 12',
@@ -554,19 +563,26 @@ describe('CustomerService', () => {
       expect(typeof saved.latitude).toBe('number');
     });
 
-    it('should drop empty optional cells and unknown columns', async () => {
-      await service.importFromCsv([csvRow({ company: '  ', recipientName: 'Lova', importId: '3' })]);
+    // Cellules latitude / longitude vides : retirées par importCsv, le client est créé sans GPS
+    it('should accept a row without GPS coordinates', async () => {
+      const { latitude: _latitude, longitude: _longitude, ...row } = csvRow();
 
-      const saved = repository.save.mock.calls[0][0];
-      expect(saved).not.toHaveProperty('company');
-      expect(saved).not.toHaveProperty('recipientName');
-      expect(saved).not.toHaveProperty('importId');
+      await expect(service.importFromCsv([row])).resolves.toEqual({ added: 1, updated: 0, errors: [] });
     });
 
-    it('should trim the cells and the column names', async () => {
-      await service.importFromCsv([{ ...csvRow(), ' name ': '  Rabe  ', name: undefined }]);
+    it('should still reject an invalid latitude', async () => {
+      const result = await service.importFromCsv([csvRow({ latitude: '200' })]);
 
-      expect(repository.save.mock.calls[0][0]).toMatchObject({ name: 'Rabe' });
+      expect(result.added).toBe(0);
+      expect(result.errors).toHaveLength(1);
+    });
+
+    it('should drop unknown columns', async () => {
+      await service.importFromCsv([csvRow({ recipientName: 'Lova', importId: '3' })]);
+
+      const saved = repository.save.mock.calls[0][0];
+      expect(saved).not.toHaveProperty('recipientName');
+      expect(saved).not.toHaveProperty('importId');
     });
 
     it('should update the customer when the row has an id', async () => {
@@ -582,21 +598,21 @@ describe('CustomerService', () => {
       expect(repository.save.mock.calls[0][0]).toMatchObject({ id: 7, city: 'Mahajanga' });
     });
 
+    // Cellule vide : colonne absente de la ligne (retirée par importCsv)
     it('should keep the existing value of a field left empty in an update row', async () => {
       repository.findOneBy.mockImplementation(async (where: Partial<Customer>) =>
         where.id === 7 ? buildCustomer({ id: 7, company: 'M-Tec' }) : null,
       );
 
-      await service.importFromCsv([csvRow({ id: '7', company: '' })]);
+      await service.importFromCsv([csvRow({ id: '7' })]);
 
       expect(repository.save.mock.calls[0][0]).toMatchObject({ id: 7, company: 'M-Tec' });
     });
 
     it('should report the CSV line (header = line 1) and the messages of an invalid row', async () => {
-      const result = await service.importFromCsv([
-        csvRow(),
-        csvRow({ email: 'not-an-email', latitude: '95', name: '' }),
-      ]);
+      // Nom vide : colonne absente de la ligne
+      const { name, ...withoutName } = csvRow({ email: 'not-an-email', latitude: '95' });
+      const result = await service.importFromCsv([csvRow(), withoutName]);
 
       expect(result.added).toBe(1);
       expect(result.errors).toHaveLength(1);

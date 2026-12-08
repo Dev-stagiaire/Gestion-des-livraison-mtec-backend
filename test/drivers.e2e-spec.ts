@@ -350,22 +350,25 @@ describe('Drivers endpoints (e2e)', () => {
       email, name: `Csv ${tag}`, matricule: `CSV-${randomUUID().slice(0, 8)}`, phone: '0341111111',
       licenseNumber: 'B-1', licenseValidated: '2029-01-31', statusId: String(STATUS('AVAILABLE')), ...overrides,
     });
-    const importCsv = (token: string, body: unknown) =>
-      http().post('/drivers/import/csv').set(as(token)).send(body as object);
+    // Fichier CSV (séparateur « ; ») : colonnes = toutes les clés des lignes
+    const toCsv = (rows: Record<string, string>[]) => {
+      const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+      return [columns.join(';'), ...rows.map((row) => columns.map((column) => row[column] ?? '').join(';'))].join('\r\n');
+    };
+    const importCsv = (token: string, rows: Record<string, string>[]) =>
+      http().post('/drivers/import/csv').set(as(token)).attach('file', Buffer.from(toCsv(rows)), 'drivers.csv');
 
     it('should create, update and report each row with its CSV line', async () => {
       const free = await insertUser('free');
       const existing = await insertDriver();
       const existingUser = await users.findOneByOrFail({ id: existing.userId });
 
-      const res = await importCsv(managerToken, {
-        rows: [
-          csvRow(free.email),
-          csvRow(existingUser.email, { id: String(existing.id), matricule: existing.matricule, phone: '0339999999' }),
-          csvRow(`nobody.${tag}@example.test`),
-          csvRow(free.email, { statusId: String(UNKNOWN_ID) }),
-        ],
-      }).expect(201);
+      const res = await importCsv(managerToken, [
+        csvRow(free.email),
+        csvRow(existingUser.email, { id: String(existing.id), matricule: existing.matricule, phone: '0339999999' }),
+        csvRow(`nobody.${tag}@example.test`),
+        csvRow(free.email, { statusId: String(UNKNOWN_ID) }),
+      ]).expect(201);
 
       expect(res.body.added).toBe(1);
       expect(res.body.updated).toBe(1);
@@ -375,14 +378,14 @@ describe('Drivers endpoints (e2e)', () => {
     });
 
     it('should return 403 without the driver permissions', async () => {
-      await importCsv(noPermissionToken, { rows: [csvRow('a@example.test')] }).expect(403);
+      await importCsv(noPermissionToken, [csvRow('a@example.test')]).expect(403);
     });
 
-    it.each([
-      ['rows is empty', { rows: [] }],
-      ['rows is not an array', { rows: 'email;name' }],
-    ])('should return 400 when %s', async (_label, body) => {
-      await importCsv(managerToken, body).expect(400);
+    it('should return 400 when the file is missing or a required column is missing', async () => {
+      await http().post('/drivers/import/csv').set(as(managerToken)).expect(400);
+      const { matricule, ...withoutMatricule } = csvRow('a@example.test');
+      const res = await importCsv(managerToken, [withoutMatricule]).expect(400);
+      expect(res.body.message).toBe('Missing columns: matricule');
     });
   });
 });

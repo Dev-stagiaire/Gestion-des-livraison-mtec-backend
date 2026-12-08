@@ -45,6 +45,10 @@ export class Incident extends BaseEntity{
     @Column({ type: 'double precision', nullable: false })
     latitude: number;
 
+    // Signature au doigt sur l'application mobile : image SVG en data URL
+    @Column({ type: 'text', nullable: true })
+    signature?: string | null;
+
     @OneToMany(() => IncidentAttachement, (attachement) => attachement.incident)
     attachements: IncidentAttachement[];
 }

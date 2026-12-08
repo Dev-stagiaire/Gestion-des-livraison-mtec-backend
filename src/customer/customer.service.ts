@@ -7,16 +7,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { FilterCustomerDto } from './dto/filter-customer.dto';
 import { Generic } from '../generic/generic.service';
 import { EbpService } from '../ebp/ebp/ebp.service';
-import { plainToInstance } from 'class-transformer';
-import { validate } from 'class-validator';
 import { ImportCustomerRowDto } from './dto/import-customers-csv.dto';
-
-/** Same shape as the frontend ImportResult. line = line in the CSV file (header = line 1). */
-export interface CsvImportResult {
-  added: number;
-  updated: number;
-  errors: { line: number; messages: string[] }[];
-}
+import { CsvImportResult, saveCsvRows } from '../common/utils/import-csv';
 
 /** Customer row as returned by EBP_CUSTOMERS_SQL. */
 export interface EbpCustomerRow {
@@ -113,10 +105,8 @@ export class CustomerService {
         skipped.push({ ebpId, reason: 'missing name' });
         continue;
       }
-      if (!Number.isFinite(row.latitude) || !Number.isFinite(row.longitude)) {
-        skipped.push({ ebpId, reason: 'missing GPS coordinates' });
-        continue;
-      }
+      // Client sans GPS importé quand même : coordonnées à null (une seule des deux ne sert à rien)
+      const hasGps = Number.isFinite(row.latitude) && Number.isFinite(row.longitude);
       customers.push({
         ebpId,
         ebpUpdatedAt: row.ebpUpdatedAt,
@@ -128,8 +118,8 @@ export class CustomerService {
         country: text(row.country),
         phone: text(row.phone) || text(row.cellPhone),
         email: text(row.email),
-        latitude: row.latitude as number,
-        longitude: row.longitude as number,
+        latitude: hasGps ? row.latitude : null,
+        longitude: hasGps ? row.longitude : null,
       });
     }
 
@@ -225,55 +215,16 @@ export class CustomerService {
    * Each row is validated like the creation DTO; invalid rows, unknown ids and duplicate emails
    * are reported with their line number and do not stop the other rows.
    */
-  async importFromCsv(rows: Record<string, unknown>[]): Promise<CsvImportResult> {
-    const result: CsvImportResult = { added: 0, updated: 0, errors: [] };
-
-    for (const [index, raw] of rows.entries()) {
-      const line = index + 2;
-      const row = plainToInstance(ImportCustomerRowDto, this.cleanCsvRow(raw));
-      const validationErrors = await validate(row, { whitelist: true });
-      if (validationErrors.length) {
-        result.errors.push({
-          line,
-          messages: validationErrors.flatMap((error) => Object.values(error.constraints ?? {})),
-        });
-        continue;
+  // rows : lignes du fichier lues par importCsv (common/utils/import-csv.ts), enregistrées par saveCsvRows
+  async importFromCsv(rows: object[]): Promise<CsvImportResult> {
+    return await saveCsvRows(rows, ImportCustomerRowDto, async ({ id, ...data }) => {
+      if (id !== undefined) {
+        await this.update(id, data);
+        return 'updated';
       }
-
-      // Class fields exist as undefined on the instance: drop them so an update never blanks a field.
-      const { id, ...fields } = row;
-      const data = Object.fromEntries(
-        Object.entries(fields).filter(([, value]) => value !== undefined),
-      ) as Partial<CreateCustomerDto>;
-      try {
-        if (id !== undefined) {
-          await this.update(id, data);
-          result.updated++;
-        } else {
-          await this.create(data as CreateCustomerDto);
-          result.added++;
-        }
-      } catch (error) {
-        if (error instanceof NotFoundException || error instanceof ConflictException) {
-          result.errors.push({ line, messages: [error.message] });
-          continue;
-        }
-        throw error;
-      }
-    }
-
-    return result;
-  }
-
-  /** Trims text cells and drops empty ones, so that an empty optional cell is "not provided". */
-  private cleanCsvRow(raw: Record<string, unknown>): Record<string, unknown> {
-    const row: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(raw ?? {})) {
-      const cleaned = typeof value === 'string' ? value.trim() : value;
-      if (cleaned === '' || cleaned === null || cleaned === undefined) continue;
-      row[key.trim()] = cleaned;
-    }
-    return row;
+      await this.create(data);
+      return 'added';
+    });
   }
 
   /** Soft delete: deliveries keep their reference to the customer. */

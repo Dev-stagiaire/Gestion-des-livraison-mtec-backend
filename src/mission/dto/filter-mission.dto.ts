@@ -1,5 +1,5 @@
 import { Transform, Type } from "class-transformer";
-import { IsBoolean, IsDateString, IsInt, IsOptional, IsString, Max, Min } from "class-validator";
+import { IsArray, IsBoolean, IsDateString, IsInt, IsOptional, IsString, Max, Min } from "class-validator";
 
 export class FilterMissionDto{
 
@@ -12,6 +12,13 @@ export class FilterMissionDto{
     @Type(() => Number)
     @IsInt()
     statusId?: number;
+
+    // Plusieurs statuts (OU) : ?statusIds=3,4 ou ?statusIds=3&statusIds=4 (ex. missions planifiées ou assignées)
+    @IsOptional()
+    @Transform(({ value }) => (typeof value === 'string' ? value.split(',') : value)?.map((id: string | number) => Number(id)))
+    @IsArray()
+    @IsInt({ each: true })
+    statusIds?: number[];
 
     @IsOptional()
     @Type(() => Number)

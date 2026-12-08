@@ -4,7 +4,7 @@ import { CreateDeliveryDto } from './dto/create-delivery.dto';
 import { UpdateDeliveryDto } from './dto/update-delivery.dto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Delivery } from './entities/delivery.entity';
-import { Brackets, Repository } from 'typeorm';
+import { Brackets, EntityManager, In, IsNull, LessThan, Not, Repository, SelectQueryBuilder } from 'typeorm';
 import { FilterDeliveryDto } from './dto/filter-delivery-dto';
 import { TimezoneService } from '../common/timezone.service';
 import { distanceInMeters } from '../common/utils/harversine';
@@ -16,6 +16,11 @@ import { Customer } from '../customer/entities/customer.entity';
 import { DeliveryNote } from '../delivery-note/entities/delivery-note.entity';
 import { ReferentialsService } from '../referentials/referentials.service';
 import { DELIVERY_NOTE_STATUS_CODE, DELIVERY_STATUS_CODE, PRIORITY_CODE, REFERENTIAL } from '../referentials/referential-codes.const';
+import { ScopeService } from '../auth/access/scope.service';
+import { Scope } from '../auth/access/scope.types';
+import { HttpService } from '@nestjs/axios';
+import { firstValueFrom } from 'rxjs';
+import { Route } from '../mission/entities/route.entity';
 
 @Injectable()
 export class DeliveryService {
@@ -40,6 +45,13 @@ export class DeliveryService {
       private timezoneService: TimezoneService,
 
       private readonly referentialsService: ReferentialsService,
+
+      private readonly scopeService: ScopeService,
+
+      @InjectRepository(Route)
+      private readonly routeRepository: Repository<Route>,
+
+      private readonly httpService: HttpService,
   ){}
 
   private readonly logger = new Logger(DeliveryService.name);
@@ -72,9 +84,14 @@ export class DeliveryService {
         .where('d.missionId = :missionId', { missionId: mission.id })
         .getRawOne<{ max: number | null }>();
 
+    // Bon déjà planifié puis abandonné : sa livraison est réutilisée (même id, même référence)
+    const reused = createDeliveryDto.deliveryNoteId
+        ? (await this.restoreAbandoned(this.deliveryRepository.manager, [createDeliveryDto.deliveryNoteId])).get(createDeliveryDto.deliveryNoteId)
+        : undefined;
+
     const saved = await this.deliveryRepository.save(this.deliveryRepository.create({
         ...createDeliveryDto,
-        reference: `LIV-${randomUUID().slice(0, 8).toUpperCase()}`,
+        ...(reused ? { id: reused } : { reference: `LIV-${randomUUID().slice(0, 8).toUpperCase()}` }),
         rank: Number(last?.max ?? 0) + 1,
         date: (createDeliveryDto.date ?? mission.date) as unknown as Date,
         expectedArrivalTime: createDeliveryDto.expectedArrivalTime ? new Date(createDeliveryDto.expectedArrivalTime) : null,
@@ -82,14 +99,76 @@ export class DeliveryService {
         status,
         isClosed: false,
     }));
+
+    await this.createRoute(mission, saved);
+
     return await this.findOne(saved.id);
+  }
+
+  /**
+   * Livraisons abandonnées (suppression douce) des bons à replanifier : restaurées pour être réutilisées,
+   * un bon n'ayant qu'une livraison (delivery_note_id unique). Renvoie l'id de la livraison de chaque bon.
+   * manager : celui de la transaction en cours (MissionService.addDeliveryNote) ou du repository.
+   */
+  async restoreAbandoned(manager: EntityManager, deliveryNoteIds: number[]): Promise<Map<number, number>> {
+    const abandoned = await manager.find(Delivery, {
+        where: { deliveryNoteId: In(deliveryNoteIds), deleted_at: Not(IsNull()) },
+        withDeleted: true,
+    });
+    if (abandoned.length) await manager.restore(Delivery, { id: In(abandoned.map((delivery) => delivery.id)) });
+    return new Map(abandoned.map((delivery) => [delivery.deliveryNoteId as number, delivery.id]));
+  }
+
+  /**
+   * Tronçon de la tournée (itinéraire le plus court, service routing) jusqu'à la livraison : depuis la livraison
+   * de rang précédent dans la mission, ou depuis le départ de la mission pour la première
+   * (départ -> livraison 1, livraison 1 -> livraison 2, ...). Les rangs ne changent pas.
+   * Sans point de départ ou si le service routing échoue : livraison gardée sans itinéraire, erreur journalisée.
+   * Les estimations de la mission sont calculées depuis ses itinéraires (MissionService.findOne).
+   */
+  async createRoute(mission: Mission, delivery: Delivery): Promise<void> {
+    const previous = await this.deliveryRepository.findOne({
+        where: { missionId: mission.id, rank: LessThan(delivery.rank) },
+        order: { rank: 'DESC' },
+    });
+    const start = previous
+        ? { latitude: previous.recipientAddressLatitude, longitude: previous.recipientAddressLongitude }
+        : { latitude: mission.departureLatitude, longitude: mission.departureLongitude };
+
+    if (start.latitude == null || start.longitude == null) {
+        this.logger.warn(`Mission ${mission.id} sans point de départ : pas d'itinéraire pour la livraison ${delivery.id}`);
+        return;
+    }
+    if (!process.env.ROUTING_URL) {
+        this.logger.error(`Variable ROUTING_URL manquante dans .env : pas d'itinéraire pour la livraison ${delivery.id}`);
+        return;
+    }
+
+    try {
+        const response = await firstValueFrom(this.httpService.post<Pick<Route, 'path' | 'distance' | 'duration'>>(
+            `${process.env.ROUTING_URL}/routing/shortestRoute`,
+            {
+                points: [
+                    start,
+                    { latitude: delivery.recipientAddressLatitude, longitude: delivery.recipientAddressLongitude },
+                ],
+            },
+        ));
+        const { path, distance, duration } = response.data;
+        await this.routeRepository.save(this.routeRepository.create({ path, distance, duration, deliveryId: delivery.id, missionId: mission.id }));
+    } catch (error) {
+        this.logger.error(`Itinéraire de la livraison ${delivery.id} (mission ${mission.id}) non calculé : ${(error as Error).message}`);
+    }
   }
 
   /**
    * Livraisons filtrées et paginées. startDate / endDate : jours (inclus) du fuseau de l'application.
    * driverId : chauffeur de la mission de la livraison.
+   * Visibilité (ScopeService) : chauffeur → livraisons de ses missions ; client → ses livraisons.
    */
-  async filterDelivery(filterDeliveryDto: FilterDeliveryDto) {
+  async filterDelivery(filterDeliveryDto: FilterDeliveryDto, userId: number) {
+
+      const scope = await this.scopeService.getScope(userId);
 
       const searchTerm = filterDeliveryDto.searchTerm?.trim();
       const { statusId, driverId, startDate, endDate, limit, offset } = filterDeliveryDto;
@@ -98,6 +177,9 @@ export class DeliveryService {
                                                 .leftJoinAndSelect('d.mission', 'm')
                                                 .leftJoinAndSelect('d.deliveryNote', 'dn')
                                                 .leftJoinAndSelect('d.customer', 'c');
+
+      // Visibilité d'abord (andWhere) : les OR de la recherche restent dans leur Brackets
+      this.applyDeliveryScope(baseQuery, scope);
 
       if(searchTerm){
           // % et _ saisis par l'utilisateur sont cherchés tels quels
@@ -145,15 +227,41 @@ export class DeliveryService {
       }
   }
 
-  async findOne(id: number) {
+  /**
+   * userId : compte connecté (routes de lecture), livraison hors de sa visibilité : 404.
+   * Sans userId : appels internes (après création, modification…), sans restriction.
+   */
+  async findOne(id: number, userId?: number) {
+    const scope = userId !== undefined ? await this.scopeService.getScope(userId) : undefined;
+    if (scope && !(await this.isVisible(id, scope))) throw new NotFoundException(`Delivery ${id} not found`);
+
     const delivery = await this.deliveryRepository.findOne({
       where: { id },
-      relations: { deliveryNote: true, customer: true, mission: true },
+      // Véhicule et chauffeur de la mission : fiche de livraison (sans le compte utilisateur du chauffeur)
+      relations: { deliveryNote: true, customer: true, mission: { driver: true, vehicle: true } },
     });
 
     if (!delivery) throw new NotFoundException(`Delivery ${id} not found`);
 
     return delivery;
+  }
+
+  //   ------------------------ Visibilité (ScopeService) ------------------------------
+
+  /** Chauffeur : livraisons de ses missions ; client : ses livraisons ; all : aucune restriction. */
+  private applyDeliveryScope(query: SelectQueryBuilder<Delivery>, scope: Scope) {
+    if (scope.type === 'driver') {
+      query.andWhere('d.missionId IN (SELECT sm.id FROM mission sm WHERE sm.driver_id = :scopeDriverId)', { scopeDriverId: scope.driverId });
+    }
+    if (scope.type === 'customer') {
+      query.andWhere('d.customerId = :scopeCustomerId', { scopeCustomerId: scope.customerId });
+    }
+  }
+
+  private async isVisible(deliveryId: number, scope: Scope): Promise<boolean> {
+    const query = this.deliveryRepository.createQueryBuilder('d').where('d.id = :deliveryId', { deliveryId });
+    this.applyDeliveryScope(query, scope);
+    return (await query.getCount()) > 0;
   }
 
   /** 409 si la livraison est clôturée. */

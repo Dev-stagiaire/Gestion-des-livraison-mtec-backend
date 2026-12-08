@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, InternalServerError
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { ValidateUserDto } from './dto/validate-user.dto';
-import { Brackets, FindOptionsRelations, FindOptionsWhere, Repository } from 'typeorm';
+import { Brackets, FindOptionsRelations, FindOptionsWhere, Not, Repository } from 'typeorm';
 import { User } from './entities/user.entity';
 import { Role } from '../role/entities/role.entity';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -59,6 +59,11 @@ export class UserService {
           });
           if (user_exist) {
             throw new ConflictException('Email already exists');
+          }
+
+          // Téléphone unique (users.phone) : 409 plutôt qu'une erreur 500 de PostgreSQL (23505)
+          if (createUserDto.phone && await this.userRepository.existsBy({ phone: createUserDto.phone })) {
+            throw new ConflictException('Phone already exists');
           }
 
           if (createUserDto.customerId && createUserDto.driverId) {
@@ -130,7 +135,8 @@ export class UserService {
       throw new ConflictException('User not found');
     }
     const url = process.env.BASE_URL + `/activate-user-account?token=`;
-    this.SendVerificationLink(id, "", raison, url, user.email);
+    // Attendu : une erreur d'envoi remonte au client (et au journal) au lieu d'être perdue
+    return await this.SendVerificationLink(id, "", raison, url, user.email);
   }
 
   async validateUser(user_id: number,validateUserDto: ValidateUserDto): Promise<SentMessageInfo>{
@@ -160,7 +166,6 @@ export class UserService {
 
   async findByEmail(email: string): Promise<User | null>{
     
-    console.log(email);
     return await this.userRepository.findOne({
         where: {email: email},
     });
@@ -183,6 +188,7 @@ export class UserService {
       const searchTerm = filterUserDto.searchTerm;
       const roleId = filterUserDto.roleId;
       const isActive = filterUserDto.isActive;
+      const hasProfile = filterUserDto.hasProfile;
       const limit = filterUserDto.limit;
       const offset = filterUserDto.offset
 
@@ -215,6 +221,15 @@ export class UserService {
           baseQuery.andWhere('u.is_active = :isActive', {isActive})
       }
 
+      // Fiche chauffeur (drivers.user_id) ou client (customers.user_id) non supprimée
+      const profile = 'EXISTS (SELECT 1 FROM drivers dr WHERE dr.user_id = u.id AND dr.deleted_at IS NULL) OR EXISTS (SELECT 1 FROM customers cu WHERE cu.user_id = u.id AND cu.deleted_at IS NULL)';
+      if (hasProfile === true) {
+          baseQuery.andWhere(`(${profile})`);
+      }
+      if (hasProfile === false) {
+          baseQuery.andWhere(`NOT (${profile})`);
+      }
+
       const [data, total] = await baseQuery
                               .orderBy('u.id', 'ASC')
                               .take(limit)
@@ -238,8 +253,17 @@ export class UserService {
   async update(id: number, updateUserDto: UpdateUserDto): Promise<User> {
       let user: User | null = await this.findById(id);
       if (!user) {
-          throw new NotFoundException("Utilisateur introuvable"); 
-      } 
+          throw new NotFoundException("Utilisateur introuvable");
+      }
+
+      // E-mail et téléphone uniques : 409 s'ils appartiennent à un autre compte
+      if (updateUserDto.email && await this.userRepository.existsBy({ email: updateUserDto.email, id: Not(id) })) {
+          throw new ConflictException('Email already exists');
+      }
+      if (updateUserDto.phone && await this.userRepository.existsBy({ phone: updateUserDto.phone, id: Not(id) })) {
+          throw new ConflictException('Phone already exists');
+      }
+
       user = this.generic.transfert(user, updateUserDto);
       if (updateUserDto.role_id) {
           const role = await this.roleService.findById(updateUserDto.role_id);
@@ -312,17 +336,23 @@ export class UserService {
           throw new InternalServerErrorException("Erreur lors de l'enregistrement");;
         }
         else{
-          url = url + (await saved_token).hash_token;
+          url = url + encodeURIComponent((await saved_token).hash_token);
         }
       }
       else{
-        if (last_reset_tokens.expired_at.getTime() < Date.now()) {
+        // Nouveau jeton si l'ancien a expiré ou porte une autre valeur (nouveau mot de passe / nouvel e-mail saisi) :
+        // l'ancien lien appliquerait sinon la première valeur demandée
+        if (last_reset_tokens.expired_at.getTime() < Date.now() || (item && last_reset_tokens.item !== item)) {
             await this.resetTokensRepository.manager.transaction(async (manager) => {
                 await manager.save(reset_tokens);
                 await manager.delete(this.resetTokensRepository.target, last_reset_tokens.id);
             })
-            url = url + reset_tokens.hash_token;
+            url = url + encodeURIComponent(reset_tokens.hash_token);
             Logger.log("Token created");
+        }
+        else{
+            // Jeton précédent encore valide (renvoi du lien) : réutilisé, sinon le lien partait sans token
+            url = url + encodeURIComponent(last_reset_tokens.hash_token);
         }
       }
      
@@ -346,6 +376,7 @@ export class UserService {
               username: user.first_name,
               reset_url: url,
           };
+        break;
         case "Activate_account":
           template = "activate-user";
           subject = "Activez votre compte";
@@ -374,7 +405,12 @@ export class UserService {
 
 
   async macthOtp(otp_token: string, raison: string): Promise<MatchOtpResponse>{
-   
+
+      // Token absent : la recherche sans hash_token renverrait n'importe quel jeton de ce contexte
+      if (!otp_token) {
+          throw new NotFoundException("Token not found");
+      }
+
       const user_tokens = await this.findUserResetTokensByToken(otp_token, raison);
       if (!user_tokens) {
           throw new NotFoundException("Aucun token");

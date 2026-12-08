@@ -76,3 +76,19 @@ Authorization: Bearer
 
 DELETE http://localhost:3000/vehicle/delete/1
 Authorization: Bearer
+
+### Import CSV (véhicules ; ligne avec id ou plaque déjà enregistrée = mise à jour) : fichier envoyé dans le champ « file » (multipart), lu par importCsv (common/utils/import-csv.ts).
+### Séparateur « ; » ou « , » ; colonnes obligatoires : name. 1000 lignes max.
+### Réponse : { added, updated, errors: [{ line, messages }] } ; 400 si fichier absent, pas .csv, vide ou colonne manquante.
+
+POST http://localhost:3000/vehicle/import/csv
+Authorization: Bearer
+Content-Type: multipart/form-data; boundary=CsvBoundary
+
+--CsvBoundary
+Content-Disposition: form-data; name="file"; filename="import.csv"
+Content-Type: text/csv
+
+name;plate_number;payload_capacity;cargo_volume
+Isuzu NPR;1234 TBA;1200;12.5
+--CsvBoundary--

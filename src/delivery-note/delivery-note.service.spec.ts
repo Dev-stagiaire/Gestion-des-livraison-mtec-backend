@@ -158,6 +158,14 @@ describe('DeliveryNoteService', () => {
       expect(service.syncStatus().enabled).toBe(true);
     });
 
+    it('should run a manual synchronization even when the automatic one is stopped', async () => {
+      lastUpdate();
+      service.stopSync();
+      await service.sync(true);
+      expect(ebp.query).toHaveBeenCalledTimes(1);
+      service.startSync();
+    });
+
     it('should import the notes of known customers with their weight and volume', async () => {
       lastUpdate();
       ebp.query
@@ -198,6 +206,38 @@ describe('DeliveryNoteService', () => {
       ], ['ebpId']);
       expect(service.syncStatus().running).toBe(false);
       expect(service.syncStatus().lastRunAt).toBeInstanceOf(Date);
+      expect(service.syncStatus()).toEqual(expect.objectContaining({ lastError: null, synced: 1, skipped: 1 }));
+      // Sans adresse ni contact de livraison dans EBP : ceux du client, contact vide, date du document
+      expect(manager.upsert).toHaveBeenCalledWith(DeliveryNote, [expect.objectContaining({
+        deliveryLatitude: -18.9, deliveryLongitude: 47.5, deliveryContact_Name: null, deliveryContact_Phone: null, deliveryDate: '2026-12-03',
+      })], ['ebpId']);
+    });
+
+    it('should take the delivery address, position, contact and date entered in EBP first', async () => {
+      lastUpdate();
+      ebp.query
+        .mockResolvedValueOnce([{
+          ebpId: 'E-1', documentNumber: 'BL-1', customerCode: 'C1', documentDate: '2026-12-03', documentType: 2, ebpUpdatedAt: '2026-12-03',
+          deliveryDate: '2026-12-05', deliveryState: 1,
+          deliveryAddress1: 'Lot II A 12', deliveryAddress2: ' ', deliveryZipCode: '101', deliveryCity: 'Antananarivo',
+          // decimal SQL Server lu en chaîne
+          deliveryLatitude: '-18.8792', deliveryLongitude: '47.5079',
+          deliveryContactFirstName: 'Hery', deliveryContactName: 'Rakoto', deliveryContactPhone: null, deliveryContactCellPhone: '0341234567',
+        }])
+        .mockResolvedValueOnce([]);
+      customers.find.mockResolvedValue([
+        Object.assign(new Customer(), { id: 5, ebpId: 'C1', name: 'Jean', address: 'Analakely', latitude: -18.9, longitude: 47.5 }),
+      ]);
+      manager.find.mockResolvedValue([{ id: 40, ebpId: 'E-1' }]);
+
+      await service.sync();
+
+      expect(manager.upsert).toHaveBeenCalledWith(DeliveryNote, [expect.objectContaining({
+        deliveryAddress: 'Lot II A 12, 101, Antananarivo',
+        deliveryLatitude: -18.8792, deliveryLongitude: 47.5079,
+        deliveryContact_Name: 'Hery Rakoto', deliveryContact_Phone: '0341234567',
+        deliveryDate: '2026-12-05', deliveryState: '1',
+      })], ['ebpId']);
     });
 
     it('should stop when EBP has no new note', async () => {
@@ -212,6 +252,8 @@ describe('DeliveryNoteService', () => {
       ebp.query.mockRejectedValue(new Error('EBP down'));
       await expect(service.sync()).resolves.toBeUndefined();
       expect(service.syncStatus().running).toBe(false);
+      // L'erreur est gardée pour le front (GET sync/status)
+      expect(service.syncStatus().lastError).toBe('EBP down');
     });
   });
 });

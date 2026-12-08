@@ -4,6 +4,7 @@ import { Driver } from "../../drivers/entities/driver.entity";
 import { Vehicle } from "../../vehicle/entities/vehicule.entity";
 import { ReferentialValues } from "../../referentials/entities/referential-values.entity";
 import { Delivery } from "../../delivery/entities/delivery.entity";
+import { Route } from "./route.entity";
 
 @Entity("mission")
 export class Mission extends BaseEntity{
@@ -100,4 +101,8 @@ export class Mission extends BaseEntity{
 
   @OneToMany(() => Delivery, delivery => delivery.mission)
   deliveries: Delivery[];
+
+  // Itinéraires les plus courts (départ de la mission -> chaque livraison) : ordre de la tournée
+  @OneToMany(() => Route, route => route.mission)
+  routes: Route[];
 }

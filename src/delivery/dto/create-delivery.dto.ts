@@ -50,4 +50,11 @@ export class CreateDeliveryDto {
     @IsString()
     @IsNotEmpty()
     Delivery_address: string;
+
+    // Bon de livraison d'origine (création de mission) ; absent pour une livraison saisie à la main
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    deliveryNoteId?: number;
 }

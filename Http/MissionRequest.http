@@ -1,4 +1,5 @@
 ### Creer une mission (statut "planned" ; plannedDepartureTime : heure locale HH:MM)
+### departure* / return* : points de départ et de retour (facultatifs), zone contrôlée au départ et au retour du chauffeur
 
 POST http://localhost:3000/mission/create
 Content-Type: application/json
@@ -9,12 +10,21 @@ Authorization: Bearer
     "vehicleId": 2,
     "date": "2026-12-01",
     "plannedDepartureTime": "08:20",
-    "observation": ""
+    "observation": "",
+    "departureLatitude": -18.9137,
+    "departureLongitude": 47.5361,
+    "returnLatitude": -18.9137,
+    "returnLongitude": 47.5361
 }
 
 ### Find all mission with filter and pagination (query string ; dates incluses ; isClosed=false : missions ouvertes)
 
 GET http://localhost:3000/mission/all?searchTerm=2365%20TBA&statusId=1&driverId=1&startDate=2026-11-01&endDate=2026-11-30&isClosed=false&limit=10&offset=0
+Authorization: Bearer
+
+### Missions planifiées ou assignées (nouvelle livraison) : statusIds = plusieurs statuts (OU), "3,4" ou paramètre répété
+
+GET http://localhost:3000/mission/all?statusIds=3,4&searchTerm=MIS&limit=100&offset=0
 Authorization: Bearer
 
 ### Statuts de mission (référentiel MISSION_STATUS, créé au démarrage du serveur ; ids de ces valeurs pour le filtre statusId)
@@ -25,6 +35,11 @@ Authorization: Bearer
 ### Find mission by ID
 
 GET http://localhost:3000/mission/find/1
+Authorization: Bearer
+
+### Missions assignées au chauffeur connecté (compte du jeton) : { data, total }
+
+GET http://localhost:3000/mission/find/assign/to
 Authorization: Bearer
 
 ### Update mission (409 si clôturée)

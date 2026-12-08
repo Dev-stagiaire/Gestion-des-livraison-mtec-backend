@@ -53,7 +53,8 @@ describe('Incidents and vehicles endpoints (e2e)', () => {
 
   beforeEach(async () => {
     tag = randomUUID().replace(/-/g, '').slice(0, 10);
-    user = await db.getRepository(User).save({ first_name: 'Ops', email: `ops.${tag}@example.test`, phone: `ops-${tag}`, password: 'x' });
+    // Compte actif : ScopeService refuse les comptes inactifs (403) sur les routes de lecture
+    user = await db.getRepository(User).save({ first_name: 'Ops', email: `ops.${tag}@example.test`, phone: `ops-${tag}`, password: 'x', is_active: true });
     token = await app.get(JwtService).signAsync({ sub: user.id });
     vehicle = await db.getRepository(Vehicle).save({ name: `Camion ${tag}`, plate_number: `P-${tag}`, payload_capacity: 1000 });
     const driverUser = await db.getRepository(User).save({ first_name: 'D', email: `d.${tag}@example.test`, phone: `d-${tag}`, password: 'x' });

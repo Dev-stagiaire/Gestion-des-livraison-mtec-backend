@@ -38,7 +38,8 @@ export class DeliveryNoteController {
 
   @Post('sync/run')
   async runSync() {
-    await this.deliveryNoteService.sync();
+    // Synchro manuelle : lancée même si la synchro automatique est arrêtée ; erreur et résultat dans le statut
+    await this.deliveryNoteService.sync(true);
     return this.deliveryNoteService.syncStatus();
   }
 

@@ -23,8 +23,9 @@ export class IncidentController {
   }
 
   @Get('all')
-  async findAll(@Query() filterIncidentDto: FilterIncidentDto) {
-    return await this.incidentService.filterIncidents(filterIncidentDto);
+  // Visibilité selon le compte connecté (ScopeService) : chauffeur, client ou tout
+  async findAll(@Query() filterIncidentDto: FilterIncidentDto, @CurrentUser() user: { sub: number }) {
+    return await this.incidentService.filterIncidents(filterIncidentDto, user.sub);
   }
 
   @Get('types')
@@ -33,14 +34,14 @@ export class IncidentController {
   }
 
   @Get('find/:id')
-  async findOne(@Param('id', ParseIntPipe) id: number) {
-    return await this.incidentService.findOne(id);
+  async findOne(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: { sub: number }) {
+    return await this.incidentService.findOne(id, user.sub);
   }
 
   // Avait le même chemin que find/:id : jamais atteinte
   @Get('delivery/:deliveryId')
-  async findByDeliveryId(@Param('deliveryId', ParseIntPipe) deliveryId: number) {
-    return await this.incidentService.findByDeliveryId(deliveryId);
+  async findByDeliveryId(@Param('deliveryId', ParseIntPipe) deliveryId: number, @CurrentUser() user: { sub: number }) {
+    return await this.incidentService.findByDeliveryId(deliveryId, user.sub);
   }
 
   @Patch('update/:id')
@@ -80,8 +81,8 @@ export class IncidentController {
 
   /** Photo d'un incident (affichage dans le frontend). */
   @Get('attachement/:attachementId/file')
-  async getAttachementFile(@Param('attachementId', ParseIntPipe) attachementId: number, @Res() response: Response) {
-    const file = await this.incidentService.getAttachementFile(attachementId);
+  async getAttachementFile(@Param('attachementId', ParseIntPipe) attachementId: number, @Res() response: Response, @CurrentUser() user: { sub: number }) {
+    const file = await this.incidentService.getAttachementFile(attachementId, user.sub);
     response.type(file.mimeType).sendFile(file.path);
   }
 }
