@@ -12,7 +12,7 @@ import { DEFAULT_MAX_ATTACHEMENT } from './incident-type.const';
 import { FilterIncidentDto } from './dto/filter-incident.dto';
 import { CreateIncidentDto } from './dto/create-incident.dto';
 import { ReferentialsService } from '../referentials/referentials.service';
-import { REFERENTIAL } from '../referentials/referential-codes.const';
+import { DELIVERY_STATUS_CODE, REFERENTIAL } from '../referentials/referential-codes.const';
 import { refId, referentialsServiceMock } from '../referentials/testing/referentials.mock';
 import { ScopeService } from '../auth/access/scope.service';
 
@@ -45,7 +45,7 @@ describe('IncidentService', () => {
     findAndCount: jest.Mock; softDelete: jest.Mock; createQueryBuilder: jest.Mock;
   };
   let attachements: { create: jest.Mock; save: jest.Mock; existsBy: jest.Mock; countBy: jest.Mock; findOneBy: jest.Mock };
-  let deliveries: { existsBy: jest.Mock };
+  let deliveries: { findOneBy: jest.Mock };
   const maxEnv = process.env.MAX_ATTACHEMENT;
 
   beforeEach(async () => {
@@ -68,7 +68,7 @@ describe('IncidentService', () => {
       countBy: jest.fn().mockResolvedValue(0),
       findOneBy: jest.fn().mockResolvedValue(null),
     };
-    deliveries = { existsBy: jest.fn().mockResolvedValue(true) };
+    deliveries = { findOneBy: jest.fn().mockResolvedValue(Object.assign(new Delivery(), { id: 21 })) };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -113,8 +113,14 @@ describe('IncidentService', () => {
     });
 
     it('should throw NotFoundException for an unknown delivery', async () => {
-      deliveries.existsBy.mockResolvedValue(false);
+      deliveries.findOneBy.mockResolvedValue(null);
       await expect(service.reportIncident(99, createDto(), 34)).rejects.toBeInstanceOf(NotFoundException);
+      expect(incidents.save).not.toHaveBeenCalled();
+    });
+
+    it('should refuse an incident on a cancelled delivery (409)', async () => {
+      deliveries.findOneBy.mockResolvedValue(Object.assign(new Delivery(), { id: 21, status: refId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.CANCELLED) }));
+      await expect(service.reportIncident(21, createDto(), 34)).rejects.toBeInstanceOf(ConflictException);
       expect(incidents.save).not.toHaveBeenCalled();
     });
 

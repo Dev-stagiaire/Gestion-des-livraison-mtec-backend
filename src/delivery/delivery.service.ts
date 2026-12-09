@@ -302,6 +302,9 @@ export class DeliveryService {
         if (!delivery) {
             throw new NotFoundException(`Delivery ${deliveryId} not found`);
         }
+        if (delivery.status === await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.CANCELLED)) {
+            throw new ConflictException(`Delivery ${deliveryId} is cancelled`);
+        }
 
         const missionId = delivery.missionId;
         const mission = await this.missionRepository.findOneBy({ id: missionId});

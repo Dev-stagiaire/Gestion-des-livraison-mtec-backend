@@ -269,14 +269,39 @@ export class MissionService {
         return { data: missions, count };
   }
 
-  /** 409 si la mission est clôturée. */
+  /**
+   * 409 si la mission est clôturée, ou si un point change alors que le départ / le retour est déjà déclaré
+   * (le point est alors la position réelle du chauffeur). 400 si une latitude est envoyée sans sa longitude (ou l'inverse).
+   * Point de départ modifié : le tronçon de la 1re livraison est recalculé.
+   */
   async update(id: number, updateMissionDto: UpdateMissionDto) {
 
     const mission = await this.missionRepositry.findOneBy({ id });
     if (!mission) throw new NotFoundException(`Mission ${id} not found`);
     if (mission.isClosed) throw new ConflictException(`Mission ${id} is closed`);
 
+    const { departureLatitude, departureLongitude, returnLatitude, returnLongitude } = updateMissionDto;
+    if ((departureLatitude === undefined) !== (departureLongitude === undefined)
+        || (returnLatitude === undefined) !== (returnLongitude === undefined)) {
+        throw new BadRequestException('latitude and longitude of a point must be sent together');
+    }
+    const departureChanged = departureLatitude !== undefined
+        && (departureLatitude !== mission.departureLatitude || departureLongitude !== mission.departureLongitude);
+    const returnChanged = returnLatitude !== undefined
+        && (returnLatitude !== mission.returnLatitude || returnLongitude !== mission.returnLongitude);
+    if (departureChanged && mission.departureTime) throw new ConflictException('departure already recorded: departure point cannot be changed');
+    if (returnChanged && mission.returnTime) throw new ConflictException('return already recorded: return point cannot be changed');
+
     await this.assertDriverAndVehicle(updateMissionDto.driverId, updateMissionDto.vehicleId);
+
+    if (departureChanged) {
+        mission.departureLatitude = departureLatitude;
+        mission.departureLongitude = departureLongitude as number;
+    }
+    if (returnChanged) {
+        mission.returnLatitude = returnLatitude;
+        mission.returnLongitude = returnLongitude as number;
+    }
 
     if (updateMissionDto.driverId !== undefined) mission.driverId = updateMissionDto.driverId;
     if (updateMissionDto.vehicleId !== undefined) mission.vehicleId = updateMissionDto.vehicleId;
@@ -296,6 +321,19 @@ export class MissionService {
             const withVehicle = await manager.findOne(Mission, { where: { id }, relations: { vehicle: true } });
             if (withVehicle) await this.refreshMissionLoad(manager, withVehicle);
         });
+    }
+
+    // Nouveau point de départ : seul le tronçon départ -> 1re livraison change (échec du routage journalisé, comme recalculateRoutes)
+    if (departureChanged) {
+        const [first] = await this.deliveryRepositry.find({ where: { missionId: id }, order: { rank: 'ASC' }, take: 1 });
+        if (first) {
+            await this.dataSource.manager.delete(Route, { deliveryId: first.id });
+            try {
+                await this.deliveryService.createRoute(mission, first);
+            } catch (error) {
+                this.logger.error(`Itinéraire non calculé pour la livraison ${first.id} (mission ${id}) : ${(error as Error).message}`, (error as Error).stack);
+            }
+        }
     }
     return await this.findOne(id);
   }
@@ -806,6 +844,42 @@ export class MissionService {
         }
 
         return await this.findOne(missionId);
+  }
+
+  /**
+   * Annulation d'une livraison : statut « annulée » (DELIVERY_STATUS ANNULEE), elle reste dans sa mission.
+   * Le chauffeur ne peut plus y déclarer d'arrivée, de clôture ni d'incident (DeliveryService, IncidentService).
+   * 404 livraison introuvable ; 409 mission clôturée, livraison déjà livrée ou déjà annulée.
+   */
+  async cancelDelivery(deliveryId: number) {
+        const { delivery, cancelledId } = await this.changeableDelivery(deliveryId);
+        if (delivery.status === cancelledId) throw new ConflictException(`Delivery ${deliveryId} is already cancelled`);
+
+        await this.deliveryRepositry.update(deliveryId, { status: cancelledId });
+        this.logger.log(`Livraison ${deliveryId} annulée`);
+        return await this.deliveryRepositry.findOneBy({ id: deliveryId });
+  }
+
+  /** Reprise d'une livraison annulée : statut « planifiée ». 404 livraison introuvable ; 409 mission clôturée ou livraison non annulée. */
+  async resumeDelivery(deliveryId: number) {
+        const { delivery, cancelledId } = await this.changeableDelivery(deliveryId);
+        if (delivery.status !== cancelledId) throw new ConflictException(`Delivery ${deliveryId} is not cancelled`);
+
+        const plannedId = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.PLANNED);
+        await this.deliveryRepositry.update(deliveryId, { status: plannedId });
+        this.logger.log(`Livraison ${deliveryId} reprise (planifiée)`);
+        return await this.deliveryRepositry.findOneBy({ id: deliveryId });
+  }
+
+  /** Livraison dont le statut peut encore changer : ni livrée, ni dans une mission clôturée. */
+  private async changeableDelivery(deliveryId: number) {
+        const delivery = await this.deliveryRepositry.findOne({ where: { id: deliveryId }, relations: { mission: true } });
+        if (!delivery) throw new NotFoundException(`Delivery ${deliveryId} not found`);
+        if (delivery.mission?.isClosed) throw new ConflictException(`Mission ${delivery.missionId} is closed`);
+        if (delivery.isClosed) throw new ConflictException(`Delivery ${deliveryId} is closed`);
+
+        const cancelledId = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.CANCELLED);
+        return { delivery, cancelledId };
   }
 
   /**

@@ -122,8 +122,8 @@ describe('DeliveryService', () => {
   });
 
   describe('getStatuses', () => {
-    it('should return the five delivery statuses of the referential', async () => {
-      expect((await service.getStatuses()).data.map((s) => s.code)).toEqual(['SUCCEEDED', 'IN_PROGRESS', 'PENDING', 'PLANNED', 'CONFIRMED']);
+    it('should return the six delivery statuses of the referential', async () => {
+      expect((await service.getStatuses()).data.map((s) => s.code)).toEqual(['SUCCEEDED', 'IN_PROGRESS', 'PENDING', 'PLANNED', 'CONFIRMED', 'ANNULEE']);
     });
   });
 
@@ -331,6 +331,11 @@ describe('DeliveryService', () => {
     it('should refuse an arrival outside the geofence (422)', async () => {
       deliveries.findOneBy.mockResolvedValue(buildDelivery());
       await expect(service.eventAtSite('arrival', 21, event(FAR), 34)).rejects.toBeInstanceOf(UnprocessableEntityException);
+    });
+
+    it.each(['arrival', 'closure'] as const)('should refuse the %s of a cancelled delivery (409)', async (type) => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ status: DELIVERY_STATUS('ANNULEE'), arrivedAt: new Date(minutesAgo(10)) }));
+      await expect(service.eventAtSite(type, 21, event(), 34)).rejects.toBeInstanceOf(ConflictException);
     });
 
     it('should refuse a second arrival', async () => {

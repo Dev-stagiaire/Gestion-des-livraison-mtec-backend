@@ -22,6 +22,7 @@ export type ReferentialCode = typeof REFERENTIAL[keyof typeof REFERENTIAL];
 
 export const DELIVERY_STATUS_CODE = {
     SUCCEEDED: 'SUCCEEDED', IN_PROGRESS: 'IN_PROGRESS', PENDING: 'PENDING', PLANNED: 'PLANNED', CONFIRMED: 'CONFIRMED',
+    CANCELLED: 'ANNULEE',   // code de la valeur déjà créée dans referential_values (écran des référentiels)
 } as const;
 
 export const DELIVERY_NOTE_STATUS_CODE = {
@@ -52,6 +53,7 @@ export const SYSTEM_REFERENTIALS: ReferentialData[] = [
         { code: DELIVERY_STATUS_CODE.PENDING, name: "En attente", legacyId: 3 },
         { code: DELIVERY_STATUS_CODE.PLANNED, name: "Planifiée", legacyId: 4 },
         { code: DELIVERY_STATUS_CODE.CONFIRMED, name: "Confirmée", legacyId: 5 },
+        { code: DELIVERY_STATUS_CODE.CANCELLED, name: "Annulée" },
     ]},
     { code: REFERENTIAL.DELIVERY_NOTE_STATUS, name: "Statuts de bon de livraison", kind: 'status', values: [
         { code: DELIVERY_NOTE_STATUS_CODE.RECEIVED, name: "Reçu", legacyId: 1 },

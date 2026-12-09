@@ -7,6 +7,8 @@ import { AddDeliveryNotesDto } from './dto/add-delivery-notes.dto';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { DeliveryEventDto } from '../delivery/dto/delivery-event.dto';
 import { AuthorizedRoles } from '../common/decorators/roles.decorator';
+import { RequiredPermission } from '../common/decorators/required.permission.decorator';
+import { PERM } from '../auth/constants/permissions';
 
 // Chemins alignés sur Http/MissionRequest.http (les routes avec @Param('id') n'avaient pas de :id)
 @Controller('mission')
@@ -94,6 +96,19 @@ export class MissionController {
   @Delete(':id/deliveries/:deliveryId')
   async abandonDelivery(@Param('id', ParseIntPipe) missionId: number, @Param('deliveryId', ParseIntPipe) deliveryId: number){
      return await this.missionService.abandonDelivery(missionId, deliveryId);
+  }
+
+  // Annulation d'une livraison (statut « annulée ») et reprise (statut « planifiée »)
+  @RequiredPermission(PERM.DELIVERY_CANCEL)
+  @Patch('deliveries/:deliveryId/cancel')
+  async cancelDelivery(@Param('deliveryId', ParseIntPipe) deliveryId: number){
+     return await this.missionService.cancelDelivery(deliveryId);
+  }
+
+  @RequiredPermission(PERM.DELIVERY_CANCEL)
+  @Patch('deliveries/:deliveryId/resume')
+  async resumeDelivery(@Param('deliveryId', ParseIntPipe) deliveryId: number){
+     return await this.missionService.resumeDelivery(deliveryId);
   }
 
   /** Rattache une livraison existante à la mission (en fin de tournée). */

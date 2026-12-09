@@ -47,3 +47,6 @@ LEFT JOIN delivery d ON d.id = i.delivery_id
 LEFT JOIN mission m ON m.id = d.mission_id
 LEFT JOIN referential_values rv ON rv.id = i.type_id
 WHERE i.deleted_at IS NULL;
+
+
+

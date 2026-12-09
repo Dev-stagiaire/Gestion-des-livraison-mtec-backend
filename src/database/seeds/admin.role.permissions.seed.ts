@@ -29,6 +29,13 @@ export default class AdminRolePermissions implements Seeder{
             .relation(Role, "permissions")
             .of(role)        
             .add(permissions_to_add); 
+
+        // PLANIFICATEUR : annulation et reprise des livraisons (ses autres permissions ne sont pas modifiées)
+        const planner = await dataSource.getRepository(Role).findOne({ where: { name: 'PLANIFICATEUR' }, relations: ['permissions'] });
+        const cancelDelivery = permissions.find((item) => item.name === 'CANCEL_DELIVERY');
+        if (planner && cancelDelivery && !planner.permissions.some((item) => item.id === cancelDelivery.id)) {
+            await dataSource.createQueryBuilder().relation(Role, "permissions").of(planner).add(cancelDelivery);
+        }
         
         console.log(true);
     }

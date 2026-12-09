@@ -37,6 +37,9 @@ export default class PermissionSeed implements Seeder{
             'UPDATE_DELIVERY',
             'DELETE_DELIVERY',
 
+            // Utilisée par MissionController (annulation / reprise d'une livraison), donnée aussi au PLANIFICATEUR
+            'CANCEL_DELIVERY',
+
             // Utilisées par HeadOfficeController (@RequiredPermission)
             'CREATE_HEAD_OFFICE',
             'UPDATE_HEAD_OFFICE',

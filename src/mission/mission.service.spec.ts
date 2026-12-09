@@ -12,7 +12,7 @@ import { Customer } from '../customer/entities/customer.entity';
 import { Generic } from '../generic/generic.service';
 import { TimezoneService } from '../common/timezone.service';
 import { ReferentialsService } from '../referentials/referentials.service';
-import { REFERENTIAL } from '../referentials/referential-codes.const';
+import { DELIVERY_STATUS_CODE, REFERENTIAL } from '../referentials/referential-codes.const';
 import { refId, referentialsServiceMock } from '../referentials/testing/referentials.mock';
 import { FilterMissionDto } from './dto/filter-mission.dto';
 import { ScopeService } from '../auth/access/scope.service';
@@ -54,7 +54,7 @@ describe('MissionService', () => {
     create: jest.Mock; save: jest.Mock; findOne: jest.Mock; findOneBy: jest.Mock; find: jest.Mock;
     update: jest.Mock; softDelete: jest.Mock; createQueryBuilder: jest.Mock; findAndCount: jest.Mock;
   };
-  let deliveries: { existsBy: jest.Mock; findAndCount: jest.Mock; find: jest.Mock };
+  let deliveries: { existsBy: jest.Mock; findAndCount: jest.Mock; find: jest.Mock; findOne: jest.Mock; findOneBy: jest.Mock; update: jest.Mock };
   let validations: { existsBy: jest.Mock; create: jest.Mock; save: jest.Mock; findAndCount: jest.Mock };
   let referentials: ReturnType<typeof referentialsServiceMock>;
   let repositories: Map<unknown, Record<string, jest.Mock>>;
@@ -115,7 +115,10 @@ describe('MissionService', () => {
       createQueryBuilder: jest.fn(),
       findAndCount: jest.fn().mockResolvedValue([[], 0]),
     };
-    deliveries = { existsBy: jest.fn().mockResolvedValue(false), findAndCount: jest.fn().mockResolvedValue([[], 0]), find: jest.fn().mockResolvedValue([]) };
+    deliveries = {
+      existsBy: jest.fn().mockResolvedValue(false), findAndCount: jest.fn().mockResolvedValue([[], 0]), find: jest.fn().mockResolvedValue([]),
+      findOne: jest.fn().mockResolvedValue(null), findOneBy: jest.fn().mockResolvedValue(null), update: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
     validations = {
       existsBy: jest.fn().mockResolvedValue(false),
       create: jest.fn((data: Partial<MissionValidation>) => Object.assign(new MissionValidation(), data)),
@@ -341,6 +344,45 @@ describe('MissionService', () => {
     });
   });
 
+  describe('cancelDelivery / resumeDelivery', () => {
+    const CANCELLED = refId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.CANCELLED);
+    const PLANNED = refId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.PLANNED);
+    const delivery = (overrides: Partial<Delivery> = {}) =>
+      Object.assign(new Delivery(), { id: 21, missionId: 3, isClosed: false, status: PLANNED, mission: buildMission(), ...overrides });
+
+    it('should set the cancelled status', async () => {
+      deliveries.findOne.mockResolvedValue(delivery());
+      await service.cancelDelivery(21);
+      expect(deliveries.update).toHaveBeenCalledWith(21, { status: CANCELLED });
+    });
+
+    it('should set the planned status back when resuming a cancelled delivery', async () => {
+      deliveries.findOne.mockResolvedValue(delivery({ status: CANCELLED }));
+      await service.resumeDelivery(21);
+      expect(deliveries.update).toHaveBeenCalledWith(21, { status: PLANNED });
+    });
+
+    it('should return 404 when the delivery does not exist', async () => {
+      await expect(service.cancelDelivery(21)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it.each([
+      ['a delivered delivery', delivery({ isClosed: true })],
+      ['a delivery of a closed mission', delivery({ mission: buildMission({ isClosed: true }) })],
+      ['an already cancelled delivery', delivery({ status: CANCELLED })],
+    ])('should refuse to cancel %s', async (_label, found) => {
+      deliveries.findOne.mockResolvedValue(found);
+      await expect(service.cancelDelivery(21)).rejects.toBeInstanceOf(ConflictException);
+      expect(deliveries.update).not.toHaveBeenCalled();
+    });
+
+    it('should refuse to resume a delivery that is not cancelled', async () => {
+      deliveries.findOne.mockResolvedValue(delivery());
+      await expect(service.resumeDelivery(21)).rejects.toBeInstanceOf(ConflictException);
+      expect(deliveries.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('update / remove', () => {
 
     it('should refuse to update a closed mission', async () => {
@@ -354,6 +396,48 @@ describe('MissionService', () => {
       expect(missions.save).toHaveBeenCalledWith(expect.objectContaining({
         date: '2026-12-05', plannedDepartureTime: new Date('2026-12-05T05:30:00.000Z'),
       }));
+    });
+
+    it('should update the departure and return points and recompute only the first leg', async () => {
+      missions.findOneBy.mockResolvedValue(buildMission({ departureLatitude: -18.9, departureLongitude: 47.5, returnLatitude: -18.9, returnLongitude: 47.5 }));
+      const first = Object.assign(new Delivery(), { id: 21, rank: 1 });
+      deliveries.find.mockResolvedValue([first]);
+      deliveryService.createRoute.mockRejectedValueOnce(new Error('ECONNREFUSED'));   // échec journalisé, la modification reste enregistrée
+
+      await service.update(3, { departureLatitude: -18.8, departureLongitude: 47.4, returnLatitude: -18.7, returnLongitude: 47.3 });
+
+      expect(missions.save).toHaveBeenCalledWith(expect.objectContaining({
+        departureLatitude: -18.8, departureLongitude: 47.4, returnLatitude: -18.7, returnLongitude: 47.3,
+      }));
+      expect(deliveries.find).toHaveBeenCalledWith({ where: { missionId: 3 }, order: { rank: 'ASC' }, take: 1 });
+      expect(manager.delete).toHaveBeenCalledWith(Route, { deliveryId: 21 });
+      expect(deliveryService.createRoute).toHaveBeenCalledWith(expect.objectContaining({ id: 3, departureLatitude: -18.8 }), first);
+    });
+
+    it('should not recompute any leg when only the return point changes', async () => {
+      await service.update(3, { returnLatitude: -18.7, returnLongitude: 47.3 });
+      expect(missions.save).toHaveBeenCalledWith(expect.objectContaining({ returnLatitude: -18.7, returnLongitude: 47.3 }));
+      expect(manager.delete).not.toHaveBeenCalled();
+      expect(deliveryService.createRoute).not.toHaveBeenCalled();
+    });
+
+    it('should refuse a latitude without its longitude (400)', async () => {
+      await expect(service.update(3, { departureLatitude: -18.8 })).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.update(3, { returnLongitude: 47.3 })).rejects.toBeInstanceOf(BadRequestException);
+      expect(missions.save).not.toHaveBeenCalled();
+    });
+
+    it('should refuse to move a point once the departure / return is recorded (409), but accept the same values', async () => {
+      const recorded = { departureTime: new Date(), departureLatitude: -18.9, departureLongitude: 47.5, returnTime: new Date(), returnLatitude: -18.9, returnLongitude: 47.5 };
+      missions.findOneBy.mockResolvedValue(buildMission(recorded));
+
+      await expect(service.update(3, { departureLatitude: -18.8, departureLongitude: 47.5 })).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.update(3, { returnLatitude: -18.9, returnLongitude: 47.4 })).rejects.toBeInstanceOf(ConflictException);
+      expect(missions.save).not.toHaveBeenCalled();
+
+      await service.update(3, { departureLatitude: -18.9, departureLongitude: 47.5, observation: 'ok' });
+      expect(missions.save).toHaveBeenCalledWith(expect.objectContaining({ observation: 'ok', departureLatitude: -18.9 }));
+      expect(deliveryService.createRoute).not.toHaveBeenCalled();
     });
 
     it('should refuse to delete a mission that still has deliveries', async () => {

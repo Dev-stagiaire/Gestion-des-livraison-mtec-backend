@@ -14,7 +14,7 @@ import { containsPattern } from '../common/utils/like.util';
 import { getFile } from '../common/utils/file.util';
 import { DEFAULT_MAX_ATTACHEMENT } from './incident-type.const';
 import { ReferentialsService } from '../referentials/referentials.service';
-import { REFERENTIAL } from '../referentials/referential-codes.const';
+import { DELIVERY_STATUS_CODE, REFERENTIAL } from '../referentials/referential-codes.const';
 import { ScopeService } from '../auth/access/scope.service';
 import { Scope } from '../auth/access/scope.types';
 
@@ -46,12 +46,16 @@ export class IncidentService {
 
   /**
    * Incident signalé sur une livraison (date = maintenant, createdBy = compte connecté).
-   * 404 livraison introuvable, 409 si le même checkLocalId a déjà été envoyé (renvoi hors ligne).
+   * 404 livraison introuvable, 409 si la livraison est annulée ou si le même checkLocalId a déjà été envoyé (renvoi hors ligne).
    */
   async reportIncident(deliveryId: number, createIncidentDto: CreateIncidentDto, userId: number){
 
-      if (!(await this.deliveryRepository.existsBy({ id: deliveryId }))) {
+      const delivery = await this.deliveryRepository.findOneBy({ id: deliveryId });
+      if (!delivery) {
           throw new NotFoundException(`Delivery ${deliveryId} not found`);
+      }
+      if (delivery.status === await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.CANCELLED)) {
+          throw new ConflictException(`Delivery ${deliveryId} is cancelled`);
       }
       await this.referentialsService.assertValue(REFERENTIAL.INCIDENT_TYPE, createIncidentDto.type, 'type');
 
