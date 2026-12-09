@@ -131,11 +131,24 @@ export class DeliveryNoteService {
       return deliveryNote;
   }
 
-  /** Lignes (articles) d'un bon. */
+  /**
+   * Lignes (articles) d'un bon, avec le poids et le volume de chaque ligne (quantité × poids / volume de l'article)
+   * et leurs totaux : affichés tels quels par les fiches web et mobile.
+   */
   async getLines(id: number) {
       const deliveryNote = await this.findOne(id);
-      const lines = deliveryNote.lines ?? [];
-      return { data: lines, total: lines.length };
+      const round = (value: number) => Math.round(value * 1000) / 1000;
+      const amount = (quantity: number, unit?: number | null) => (Number(quantity) || 0) * (Number(unit) || 0);
+      const lines = (deliveryNote.lines ?? []).map((line) => Object.assign(line, {
+          weight: round(amount(line.quantity, line.ebpItem?.weight)),
+          volume: round(amount(line.quantity, line.ebpItem?.volume)),
+      }));
+      return {
+          data: lines,
+          total: lines.length,
+          totalWeight: round(lines.reduce((sum, line) => sum + amount(line.quantity, line.ebpItem?.weight), 0)),
+          totalVolume: round(lines.reduce((sum, line) => sum + amount(line.quantity, line.ebpItem?.volume), 0)),
+      };
   }
 
   /** Nombre de bons par jour (fuseau de l'application), du plus récent au plus ancien. */

@@ -1,4 +1,11 @@
-import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { diskStorage } from 'multer';
+import 'multer';
+import { randomUUID } from 'crypto';
+import { extname } from 'path';
+import type { Response } from 'express';
+import { AttachementDto } from '../incident/dto/attachement.dto';
 import { DeliveryService } from './delivery.service';
 import { CreateDeliveryDto } from './dto/create-delivery.dto';
 import { UpdateDeliveryDto } from './dto/update-delivery.dto';
@@ -59,5 +66,34 @@ export class DeliveryController {
   @Post('close/:id')
   async closeDelivery(@Param('id', ParseIntPipe) deliveryId: number, @Body() deliveryEventDto: DeliveryEventDto, @CurrentUser() user: { sub: number}){
     return await this.deliveryService.eventAtSite('closure', deliveryId, deliveryEventDto, user.sub);
+  }
+
+  /** Signature du destinataire (champ « signature », image PNG) : stockée comme les photos d'incident (uploads/incidents). */
+  @Post(':id/signature')
+  @UseInterceptors(
+    FileInterceptor('signature', {
+        storage: diskStorage({
+            destination: './uploads/incidents',
+            filename: (request, file, callback) => callback(null, `${randomUUID()}${extname(file.originalname).toLowerCase() || '.png'}`),
+        }),
+        limits: { fileSize: 2 * 1024 * 1024 },
+        fileFilter: (request, file, callback) =>
+          file.mimetype === 'image/png' ? callback(null, true) : callback(new BadRequestException('Format non autorisé (PNG attendu)'), false),
+    }),
+  )
+  async saveSignature(
+    @Param('id', ParseIntPipe) deliveryId: number,
+    @Body() attachementDto: AttachementDto,
+    @UploadedFile() signature: Express.Multer.File,
+    @CurrentUser() user: { sub: number },
+  ){
+    return await this.deliveryService.saveSignature(deliveryId, attachementDto.checkLocalId, signature, user.sub);
+  }
+
+  /** Image de la signature (affichage web et mobile). */
+  @Get(':id/signature/file')
+  async getSignatureFile(@Param('id', ParseIntPipe) deliveryId: number, @Res() response: Response, @CurrentUser() user: { sub: number }) {
+    const file = await this.deliveryService.getSignatureFile(deliveryId, user.sub);
+    response.type(file.mimeType).sendFile(file.path);
   }
 }

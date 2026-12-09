@@ -8,5 +8,7 @@ import { LocationController } from './location.controller';
   imports: [HttpModule.register({ timeout: 5000, maxRedirects: 5 })],
   controllers: [LocationController],
   providers: [LocationService],
+  // Compteur kilométrique au départ et au retour des missions (MissionService)
+  exports: [LocationService],
 })
 export class LocationModule {}

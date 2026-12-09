@@ -106,10 +106,17 @@ describe('DeliveryNoteService', () => {
       await expect(service.getLines(99)).rejects.toBeInstanceOf(NotFoundException);
     });
 
-    it('should return the lines of the note', async () => {
-      const line = Object.assign(new DeliveryNoteLine(), { id: 1, quantity: 3 });
-      notes.findOne.mockResolvedValue(buildNote({ lines: [line] }));
-      await expect(service.getLines(40)).resolves.toEqual({ data: [line], total: 1 });
+    it('should return the lines of the note with their weight, volume and totals', async () => {
+      const item = Object.assign(new Product(), { weight: 2.5, volume: 0.1 });
+      const lines = [
+        Object.assign(new DeliveryNoteLine(), { id: 1, quantity: 3, ebpItem: item }),
+        Object.assign(new DeliveryNoteLine(), { id: 2, quantity: 4, ebpItem: null }),
+      ];
+      notes.findOne.mockResolvedValue(buildNote({ lines }));
+      const result = await service.getLines(40);
+      expect(result.total).toBe(2);
+      expect(result.data.map((line) => [line.weight, line.volume])).toEqual([[7.5, 0.3], [0, 0]]);
+      expect(result).toMatchObject({ totalWeight: 7.5, totalVolume: 0.3 });
     });
   });
 

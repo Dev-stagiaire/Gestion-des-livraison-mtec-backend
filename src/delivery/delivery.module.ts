@@ -13,10 +13,11 @@ import { Driver } from '../drivers/entities/driver.entity';
 import { Customer } from '../customer/entities/customer.entity';
 import { DeliveryNote } from '../delivery-note/entities/delivery-note.entity';
 import { AuthModule } from '../auth/auth.module';
+import { IncidentAttachement } from '../incident/entities/incident-attachement.entity';
 
 @Module({
   imports:[
-    TypeOrmModule.forFeature([Delivery, Configuration, Mission, Driver, Customer, DeliveryNote, Route]),
+    TypeOrmModule.forFeature([Delivery, Configuration, Mission, Driver, Customer, DeliveryNote, Route, IncidentAttachement]),
     // HttpModule : itinéraire le plus court (service routing, ROUTING_URL)
     HttpModule.register({ timeout: 5000 }),
     // ScopeService : visibilité des livraisons selon le profil du compte connecté

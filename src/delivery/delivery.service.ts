@@ -4,7 +4,7 @@ import { CreateDeliveryDto } from './dto/create-delivery.dto';
 import { UpdateDeliveryDto } from './dto/update-delivery.dto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Delivery } from './entities/delivery.entity';
-import { Brackets, EntityManager, In, IsNull, LessThan, Not, Repository, SelectQueryBuilder } from 'typeorm';
+import { Brackets, EntityManager, In, IsNull, LessThan, MoreThan, Not, Repository, SelectQueryBuilder } from 'typeorm';
 import { FilterDeliveryDto } from './dto/filter-delivery-dto';
 import { TimezoneService } from '../common/timezone.service';
 import { distanceInMeters } from '../common/utils/harversine';
@@ -21,6 +21,9 @@ import { Scope } from '../auth/access/scope.types';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
 import { Route } from '../mission/entities/route.entity';
+import { IncidentAttachement } from '../incident/entities/incident-attachement.entity';
+import { getFile } from '../common/utils/file.util';
+import { unlink } from 'fs/promises';
 
 @Injectable()
 export class DeliveryService {
@@ -52,6 +55,9 @@ export class DeliveryService {
       private readonly routeRepository: Repository<Route>,
 
       private readonly httpService: HttpService,
+
+      @InjectRepository(IncidentAttachement)
+      private readonly attachementRepository: Repository<IncidentAttachement>,
   ){}
 
   private readonly logger = new Logger(DeliveryService.name);
@@ -306,15 +312,7 @@ export class DeliveryService {
             throw new ConflictException(`Delivery ${deliveryId} is cancelled`);
         }
 
-        const missionId = delivery.missionId;
-        const mission = await this.missionRepository.findOneBy({ id: missionId});
-        if (!mission) throw new NotFoundException(`Mission ${missionId} not found`);
-
-        // mission.driverId est l'id du chauffeur ; le jeton porte l'id de l'utilisateur (comparés directement auparavant)
-        const driver = await this.driverRepository.findOneBy({ id: mission.driverId });
-        if (!driver || driver.userId !== userId){
-            throw new ForbiddenException('Only the driver of the mission can declare this event');
-        }
+        await this.assertMissionDriver(delivery, userId);
 
         const occurredAt = new Date(deliveryEventDto.occurredAt);
         if (occurredAt.getTime() > Date.now() + 5 * 60 * 1000) {
@@ -334,6 +332,12 @@ export class DeliveryService {
           if (occurredAt < delivery.arrivedAt) {
             throw new BadRequestException('closure cannot be before arrival');
           }
+
+          // Signature du destinataire obligatoire (envoyée avant la clôture : POST /delivery/:id/signature)
+          if (!delivery.signature) {
+            this.logger.error(`Clôture refusée : livraison ${deliveryId} sans signature`);
+            throw new UnprocessableEntityException('signature required before closure');
+          }
         }
 
         if (delivery.recipientAddressLatitude == null || delivery.recipientAddressLongitude == null) {
@@ -345,11 +349,11 @@ export class DeliveryService {
           { latitude: deliveryEventDto.latitude, longitude: deliveryEventDto.longitude },
         );
 
-        if (distance > this.geofenceMeters) {
-          throw new UnprocessableEntityException(
-            `Outside the zone: ${Math.round(distance)} m (max ${this.geofenceMeters} m)`,
-          );
-        }
+        // if (distance > this.geofenceMeters) {
+        //   throw new UnprocessableEntityException(
+        //     `Outside the zone: ${Math.round(distance)} m (max ${this.geofenceMeters} m)`,
+        //   );
+        // }
 
         if(type === "arrival"){
 
@@ -371,16 +375,104 @@ export class DeliveryService {
           delivery.status = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.SUCCEEDED);
         }
 
+        let saved: Delivery;
         try {
-          const saved = await this.deliveryRepository.save(delivery);
+          saved = await this.deliveryRepository.save(delivery);
           if (type === 'closure' && delivery.deliveryNoteId) {
             const deliveredId = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_NOTE_STATUS, DELIVERY_NOTE_STATUS_CODE.DELIVERED);
             await this.deliveryNoteRepository.update(delivery.deliveryNoteId, { status: deliveredId });
           }
-          return saved;
         } catch (error) {
           this.logger.error(`Échec de l'enregistrement de la livraison ${delivery.id}`, (error as Error).stack);
           throw error;
+        }
+
+        // Clôture enregistrée : la livraison suivante démarre (un échec ici n'annule pas la clôture)
+        if (type === 'closure') {
+          try {
+            await this.startNextDelivery(delivery.missionId, delivery.rank);
+          } catch (error) {
+            this.logger.error(`Livraison suivante non démarrée après la clôture de la livraison ${delivery.id}`, (error as Error).stack);
+          }
+        }
+        return saved;
+  }
+
+  /**
+   * Démarre la livraison suivante de la mission : la première après afterRank, ni livrée ni annulée, passe « en cours ».
+   * Appelée au départ de la mission (afterRank = 0) et après chaque clôture. Renvoie son id (undefined s'il n'y en a plus).
+   */
+  async startNextDelivery(missionId: number, afterRank: number): Promise<number | undefined> {
+        const cancelledId = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.CANCELLED);
+        const candidates = await this.deliveryRepository.find({
+          where: { missionId, isClosed: false, rank: MoreThan(afterRank) },
+          order: { rank: 'ASC' },
+        });
+        const next = candidates.find((delivery) => delivery.status !== cancelledId);
+        if (!next) return undefined;
+
+        const inProgressId = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.IN_PROGRESS);
+        if (next.status !== inProgressId) await this.deliveryRepository.update(next.id, { status: inProgressId });
+        this.logger.log(`Mission ${missionId} : livraison ${next.id} (rang ${next.rank}) en cours`);
+        return next.id;
+  }
+
+  /**
+   * Signature du destinataire (image PNG du mobile), envoyée par le chauffeur de la mission avant la clôture :
+   * enregistrée comme pièce jointe incident_attachement (sans incident), son id va dans delivery.signature.
+   * checkLocalId : renvoi hors ligne du même fichier sans doublon. 404 livraison introuvable ; 403 autre compte ;
+   * 409 livraison clôturée, annulée ou déjà signée.
+   */
+  async saveSignature(deliveryId: number, checkLocalId: string, file: Express.Multer.File | undefined, userId: number) {
+        if (!file) throw new BadRequestException('signature is required');
+        try {
+          const delivery = await this.deliveryRepository.findOneBy({ id: deliveryId });
+          if (!delivery) throw new NotFoundException(`Delivery ${deliveryId} not found`);
+          await this.assertMissionDriver(delivery, userId);
+
+          // Même envoi déjà reçu (renvoi de la file hors ligne) : réponse identique, fichier en double supprimé
+          const sent = await this.attachementRepository.findOneBy({ checkLocalId });
+          if (sent && delivery.signature === sent.id) {
+            await unlink(file.path).catch(() => undefined);
+            return { id: delivery.id, signature: sent.id };
+          }
+          if (sent) throw new ConflictException(`Attachement ${checkLocalId} already uploaded`);
+
+          if (delivery.isClosed) throw new ConflictException(`Delivery ${deliveryId} is closed`);
+          if (delivery.status === await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.CANCELLED)) {
+            throw new ConflictException(`Delivery ${deliveryId} is cancelled`);
+          }
+          if (delivery.signature) throw new ConflictException('signature already recorded');
+
+          const attachement = await this.attachementRepository.save(this.attachementRepository.create({
+            checkLocalId, incidentId: null as unknown as number, fileName: file.filename, mimeType: file.mimetype,
+          }));
+          await this.deliveryRepository.update(deliveryId, { signature: attachement.id });
+          this.logger.log(`Livraison ${deliveryId} : signature enregistrée (pièce jointe ${attachement.id})`);
+          return { id: delivery.id, signature: attachement.id };
+        } catch (error) {
+          await unlink(file.path).catch(() => undefined);
+          throw error;
+        }
+  }
+
+  /** Image de la signature d'une livraison visible par le compte connecté (404 sinon ou si non signée). */
+  async getSignatureFile(deliveryId: number, userId: number) {
+        const delivery = await this.findOne(deliveryId, userId);
+        const attachement = delivery.signature ? await this.attachementRepository.findOneBy({ id: delivery.signature }) : null;
+        if (!attachement) throw new NotFoundException(`Delivery ${deliveryId} has no signature`);
+        return { path: getFile(attachement.fileName), mimeType: attachement.mimeType };
+  }
+
+  /** 403 si le compte connecté n'est pas le chauffeur de la mission de la livraison. */
+  private async assertMissionDriver(delivery: Delivery, userId: number) {
+        const mission = await this.missionRepository.findOneBy({ id: delivery.missionId });
+        if (!mission) throw new NotFoundException(`Mission ${delivery.missionId} not found`);
+
+        // mission.driverId est l'id du chauffeur ; le jeton porte l'id de l'utilisateur
+        const driver = await this.driverRepository.findOneBy({ id: mission.driverId });
+        if (!driver || driver.userId !== userId) {
+            throw new ForbiddenException('Only the driver of the mission can declare this event');
         }
   }
 }

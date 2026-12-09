@@ -72,7 +72,6 @@ export class IncidentService {
           latitude: createIncidentDto.latitude,
           longitude: createIncidentDto.longitude,
           description: createIncidentDto.description,
-          signature: createIncidentDto.signature,
       }));
       return await this.findOne(saved.id);
   }

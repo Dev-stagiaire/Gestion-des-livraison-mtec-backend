@@ -15,14 +15,20 @@ import { DeliveryService } from '../delivery/delivery.service';
 import { Driver } from '../drivers/entities/driver.entity';
 import { Customer } from '../customer/entities/customer.entity';
 import { DeliveryNote } from '../delivery-note/entities/delivery-note.entity';
+import { ScopeService } from '../auth/access/scope.service';
+import { ReferentialsService } from '../referentials/referentials.service';
+import { IncidentAttachement } from '../incident/entities/incident-attachement.entity';
+import { User } from '../user/entities/user.entity';
+import { LocationModule } from '../location/location.module';
 
 @Module({
   // Driver, Customer, DeliveryNote : dépôts de DeliveryService (livraisons créées avec la mission)
   // AuthModule : ScopeService (visibilité des missions selon le profil du compte connecté)
   // HttpModule, Route : itinéraires calculés par DeliveryService.create (service routing)
-  imports: [TypeOrmModule.forFeature([Mission, MissionValidation, Delivery, Configuration, Driver, Customer, DeliveryNote, Route]), AuthModule, HttpModule.register({ timeout: 5000 })],
+  imports: [TypeOrmModule.forFeature([User, Mission, MissionValidation, Delivery, Configuration, Driver, Customer, DeliveryNote, Route, IncidentAttachement]),
+  AuthModule, HttpModule.register({ timeout: 5000 }), LocationModule],
   controllers: [MissionController],
-  providers: [MissionService, Generic, TimezoneService, DeliveryService],
+  providers: [MissionService, Generic, TimezoneService, DeliveryService, ScopeService, ReferentialsService, DeliveryService],
   exports: [TypeOrmModule]
 })
 export class MissionModule {}

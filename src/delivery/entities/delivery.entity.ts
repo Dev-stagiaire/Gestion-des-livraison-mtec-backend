@@ -98,6 +98,11 @@ export class Delivery extends BaseEntity{
 
     // ---------------------------------
 
+    // Signature électronique du destinataire (PNG envoyé par le mobile, POST /delivery/:id/signature) :
+    // id de la pièce jointe incident_attachement (sans incident). Obligatoire pour la clôture.
+    @Column({ name: 'signature_id', type: 'int', nullable: true })
+    signature: number | null;
+
     @Column({ name: 'is_closed', default: false })
     isClosed: boolean;
 

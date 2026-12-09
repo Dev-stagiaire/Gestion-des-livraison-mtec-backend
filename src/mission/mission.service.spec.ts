@@ -8,6 +8,7 @@ import { MissionValidation } from './entities/mission-validation.entity';
 import { Delivery } from '../delivery/entities/delivery.entity';
 import { DeliveryNote } from '../delivery-note/entities/delivery-note.entity';
 import { Vehicle } from '../vehicle/entities/vehicule.entity';
+import { Driver } from '../drivers/entities/driver.entity';
 import { Customer } from '../customer/entities/customer.entity';
 import { Generic } from '../generic/generic.service';
 import { TimezoneService } from '../common/timezone.service';
@@ -17,6 +18,7 @@ import { refId, referentialsServiceMock } from '../referentials/testing/referent
 import { FilterMissionDto } from './dto/filter-mission.dto';
 import { ScopeService } from '../auth/access/scope.service';
 import { DeliveryService } from '../delivery/delivery.service';
+import { LocationService } from '../location/location.service';
 import { Route } from './entities/route.entity';
 
 const TZ = 'Indian/Antananarivo';
@@ -26,7 +28,7 @@ const buildVehicle = (overrides: Partial<Vehicle> = {}): Vehicle =>
 
 const buildMission = (overrides: Partial<Mission> = {}): Mission =>
   Object.assign(new Mission(), {
-    id: 3, reference: 'MIS-1', driverId: 12, vehicleId: 7, vehicle: buildVehicle(), date: '2026-12-03',
+    id: 3, reference: 'MIS-1', driverId: 12, vehicleId: 7, vehicle: buildVehicle({ name: 'Isuzu NPR' }), date: '2026-12-03',
     isClosed: false, isAccepted: false,
     ...overrides,
   });
@@ -49,7 +51,8 @@ const loaded = (weight: number, volume: number, overrides: Partial<Delivery> = {
 
 describe('MissionService', () => {
   let service: MissionService;
-  let deliveryService: { create: jest.Mock; createRoute: jest.Mock; restoreAbandoned: jest.Mock };
+  let deliveryService: { create: jest.Mock; createRoute: jest.Mock; restoreAbandoned: jest.Mock; startNextDelivery: jest.Mock };
+  let location: { getOdometer: jest.Mock };
   let missions: {
     create: jest.Mock; save: jest.Mock; findOne: jest.Mock; findOneBy: jest.Mock; find: jest.Mock;
     update: jest.Mock; softDelete: jest.Mock; createQueryBuilder: jest.Mock; findAndCount: jest.Mock;
@@ -126,8 +129,10 @@ describe('MissionService', () => {
       findAndCount: jest.fn().mockResolvedValue([[], 0]),
     };
     referentials = referentialsServiceMock();
+    location = { getOdometer: jest.fn().mockResolvedValue({ odometer: 12345.6 }) };
     deliveryService = {
       create: jest.fn().mockResolvedValue({}), createRoute: jest.fn().mockResolvedValue(undefined), restoreAbandoned: jest.fn().mockResolvedValue(new Map()),
+      startNextDelivery: jest.fn().mockResolvedValue(undefined),
     };
     repositories = new Map<unknown, Record<string, jest.Mock>>([
       [DeliveryNote, { findBy: jest.fn(async () => state.notes), find: jest.fn(async () => state.notes), update: jest.fn().mockResolvedValue({ affected: 1 }) }],
@@ -152,6 +157,7 @@ describe('MissionService', () => {
         // Visibilité : compte « all » (administration) ; les cas chauffeur / client sont testés en e2e (mission-scope)
         { provide: ScopeService, useValue: { getScope: jest.fn().mockResolvedValue({ type: 'all' }) } },
         { provide: DeliveryService, useValue: deliveryService },
+        { provide: LocationService, useValue: location },
       ],
     }).compile();
 
@@ -341,6 +347,36 @@ describe('MissionService', () => {
       manager.findOneBy.mockResolvedValueOnce(Object.assign(new Delivery(), { id: 21, missionId: 3, rank: 1, isClosed: true }));
       await expect(service.abandonDelivery(3, 21)).rejects.toBeInstanceOf(ConflictException);
       expect(manager.softDelete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('reorderDeliveries', () => {
+    const delivery = (id: number, rank: number, isClosed = false) => Object.assign(new Delivery(), { id, missionId: 3, rank, isClosed });
+
+    it('should save the new ranks and recalculate the routes', async () => {
+      state.inMission = [delivery(21, 1), delivery(22, 2), delivery(23, 3)];
+      const recalculate = jest.spyOn(service, 'recalculateRoutes').mockResolvedValue(buildMission());
+      await service.reorderDeliveries(3, [23, 21, 22]);
+      expect(manager.update.mock.calls).toEqual([[Delivery, 21, { rank: 2 }], [Delivery, 22, { rank: 3 }], [Delivery, 23, { rank: 1 }]]);
+      expect(recalculate).toHaveBeenCalledWith(3);
+    });
+
+    it('should refuse a list that is not exactly the deliveries of the mission (400)', async () => {
+      state.inMission = [delivery(21, 1), delivery(22, 2)];
+      await expect(service.reorderDeliveries(3, [21, 99])).rejects.toBeInstanceOf(BadRequestException);
+      await expect(service.reorderDeliveries(3, [21])).rejects.toBeInstanceOf(BadRequestException);
+      expect(manager.update).not.toHaveBeenCalled();
+    });
+
+    it('should refuse to move a delivered delivery (409)', async () => {
+      state.inMission = [delivery(21, 1, true), delivery(22, 2)];
+      await expect(service.reorderDeliveries(3, [22, 21])).rejects.toBeInstanceOf(ConflictException);
+      expect(manager.update).not.toHaveBeenCalled();
+    });
+
+    it('should refuse to reorder a closed mission (409)', async () => {
+      state.mission = buildMission({ isClosed: true });
+      await expect(service.reorderDeliveries(3, [21])).rejects.toBeInstanceOf(ConflictException);
     });
   });
 
@@ -597,17 +633,26 @@ describe('MissionService', () => {
   });
 
   describe('validationMission', () => {
-    it('should close the mission on closure validation', async () => {
+    it('should set the closed status on closure validation of a mission closed by the driver', async () => {
+      missions.findOneBy.mockResolvedValue(buildMission({ isClosed: true }));
       await service.validationMission(3, 34, 'closure');
-      expect(validations.save).toHaveBeenCalledWith(expect.objectContaining({ missionId: 3, type: 'closure', validatedBy: 34 }));
-      expect(missions.update).toHaveBeenCalledWith(3, expect.objectContaining({
-        isClosed: true, closedAt: expect.any(Date), statusId: refId(REFERENTIAL.MISSION_STATUS, 'CLOSED'),
-      }));
+      expect(manager.save).toHaveBeenCalledWith(MissionValidation, expect.objectContaining({ missionId: 3, type: 'closure', validatedBy: 34 }));
+      expect(manager.update).toHaveBeenCalledWith(Mission, 3, { statusId: refId(REFERENTIAL.MISSION_STATUS, 'CLOSED') });
+      // Chauffeur et véhicule de nouveau disponibles
+      expect(manager.update).toHaveBeenCalledWith(Driver, 12, { statusId: refId(REFERENTIAL.DRIVER_STATUS, 'AVAILABLE') });
+      expect(manager.update).toHaveBeenCalledWith(Vehicle, 7, { statusId: refId(REFERENTIAL.VEHICLE_STATUS, 'AVAILABLE') });
+    });
+
+    it('should refuse the closure validation before the driver closure or when already validated', async () => {
+      await expect(service.validationMission(3, 34, 'closure')).rejects.toBeInstanceOf(ConflictException);
+      missions.findOneBy.mockResolvedValue(buildMission({ isClosed: true, statusId: refId(REFERENTIAL.MISSION_STATUS, 'CLOSED') }));
+      await expect(service.validationMission(3, 34, 'closure')).rejects.toBeInstanceOf(ConflictException);
+      expect(manager.save).not.toHaveBeenCalled();
     });
 
     it('should not close the mission on plan validation', async () => {
       await service.validationMission(3, 34, 'delivery_plan');
-      expect(missions.update).not.toHaveBeenCalled();
+      expect(manager.update).not.toHaveBeenCalled();
     });
 
     it('should refuse a second validation of the same type on the same day', async () => {
@@ -615,9 +660,41 @@ describe('MissionService', () => {
       await expect(service.validationMission(3, 34, 'delivery_plan')).rejects.toBeInstanceOf(ConflictException);
     });
 
-    it('should refuse to validate a closed mission', async () => {
+    it('should refuse to validate the plan of a closed mission', async () => {
       missions.findOneBy.mockResolvedValue(buildMission({ isClosed: true }));
-      await expect(service.validationMission(3, 34, 'closure')).rejects.toBeInstanceOf(ConflictException);
+      await expect(service.validationMission(3, 34, 'delivery_plan')).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  describe('closeMission', () => {
+    const returned = (overrides: Partial<Mission> = {}) =>
+      buildMission({ driver: { id: 12, userId: 34 } as Mission['driver'], departureTime: new Date(), returnTime: new Date(), ...overrides });
+
+    it('should close the mission of the driver once returned and every delivery finished', async () => {
+      missions.findOne.mockResolvedValueOnce(returned());
+      deliveries.find.mockResolvedValueOnce([
+        { id: 1, status: refId(REFERENTIAL.DELIVERY_STATUS, 'SUCCEEDED') },
+        { id: 2, status: refId(REFERENTIAL.DELIVERY_STATUS, 'ANNULEE') },
+      ]);
+      await service.closeMission(3, 34);
+      expect(missions.update).toHaveBeenCalledWith(3, { isClosed: true, closedAt: expect.any(Date) });
+    });
+
+    it.each([
+      ['another user closes it', {}, 99, ForbiddenException],
+      ['the mission is already closed', { isClosed: true }, 34, ConflictException],
+      ['the return is not recorded', { returnTime: null }, 34, BadRequestException],
+    ] as const)('should fail when %s', async (_label, overrides, userId, error) => {
+      missions.findOne.mockResolvedValueOnce(returned(overrides));
+      await expect(service.closeMission(3, userId)).rejects.toBeInstanceOf(error);
+      expect(missions.update).not.toHaveBeenCalled();
+    });
+
+    it('should refuse while a delivery is neither succeeded nor cancelled', async () => {
+      missions.findOne.mockResolvedValueOnce(returned());
+      deliveries.find.mockResolvedValueOnce([{ id: 2, status: refId(REFERENTIAL.DELIVERY_STATUS, 'PLANNED') }]);
+      await expect(service.closeMission(3, 34)).rejects.toThrow(/1 livraison/);
+      expect(missions.update).not.toHaveBeenCalled();
     });
   });
 
@@ -664,7 +741,7 @@ describe('MissionService', () => {
         new ConflictException("La mission MIS-1 ne peut pas démarrer tant que son planning n'est pas validé"),
       );
       expect(validations.existsBy).toHaveBeenCalledWith({ missionId: 3, type: 'delivery_plan' });
-      expect(missions.update).not.toHaveBeenCalled();
+      expect(manager.update).not.toHaveBeenCalled();
     });
 
     it('should record the departure and put the mission on route', async () => {
@@ -673,10 +750,16 @@ describe('MissionService', () => {
 
       await service.eventMission('departure', 3, dto, 34);
 
-      expect(missions.update).toHaveBeenCalledWith(3, expect.objectContaining({
+      expect(manager.update).toHaveBeenCalledWith(Mission, 3, expect.objectContaining({
         departureTime: new Date(dto.occurredAt), departureLatitude: -18.9086, departureLongitude: 47.5255,
-        statusId: MISSION_STATUS('ON_ROUTE'),
+        statusId: MISSION_STATUS('ON_ROUTE'), departureMileageKm: 12345.6,
       }));
+      expect(location.getOdometer).toHaveBeenCalledWith('Isuzu NPR');
+      // Chauffeur et véhicule « en mission »
+      expect(manager.update).toHaveBeenCalledWith(Driver, 12, { statusId: refId(REFERENTIAL.DRIVER_STATUS, 'ON_MISSION') });
+      expect(manager.update).toHaveBeenCalledWith(Vehicle, 7, { statusId: refId(REFERENTIAL.VEHICLE_STATUS, 'ON_MISSION') });
+      // Première livraison « en cours »
+      expect(deliveryService.startNextDelivery).toHaveBeenCalledWith(3, 0);
     });
 
     it('should record the return after the departure and mark the mission delivered', async () => {
@@ -686,9 +769,31 @@ describe('MissionService', () => {
 
       await service.eventMission('return', 3, dto, 34);
 
-      expect(missions.update).toHaveBeenCalledWith(3, expect.objectContaining({
-        departureTime, returnTime: new Date(dto.occurredAt), returnLatitude: -18.9086, statusId: MISSION_STATUS('DELIVERED'),
+      expect(manager.update).toHaveBeenCalledWith(Mission, 3, expect.objectContaining({
+        departureTime, returnTime: new Date(dto.occurredAt), returnLatitude: -18.9086, statusId: MISSION_STATUS('DELIVERED'), returnMileageKm: 12345.6,
       }));
+    });
+
+    it('should refuse the return while a delivery is neither succeeded nor cancelled', async () => {
+      missions.findOne.mockResolvedValueOnce(ownMission({ departureTime: new Date(Date.now() - 3600_000) }));
+      deliveries.find.mockResolvedValueOnce([
+        { id: 1, status: refId(REFERENTIAL.DELIVERY_STATUS, 'SUCCEEDED') },
+        { id: 2, status: refId(REFERENTIAL.DELIVERY_STATUS, 'IN_PROGRESS') },
+      ]);
+
+      await expect(service.eventMission('return', 3, event(), 34)).rejects.toThrow(/1 livraison/);
+      expect(manager.update).not.toHaveBeenCalled();
+    });
+
+    it('should accept the return when every delivery is succeeded or cancelled', async () => {
+      missions.findOne.mockResolvedValueOnce(ownMission({ departureTime: new Date(Date.now() - 3600_000) }));
+      deliveries.find.mockResolvedValueOnce([
+        { id: 1, status: refId(REFERENTIAL.DELIVERY_STATUS, 'SUCCEEDED') },
+        { id: 2, status: refId(REFERENTIAL.DELIVERY_STATUS, 'ANNULEE') },
+      ]);
+
+      await service.eventMission('return', 3, event(), 34);
+      expect(manager.update).toHaveBeenCalled();
     });
 
     it.each([
@@ -702,7 +807,17 @@ describe('MissionService', () => {
       missions.findOne.mockResolvedValueOnce(overrides === null ? null : ownMission(overrides));
 
       await expect(service.eventMission(type, 3, event(), userId)).rejects.toBeInstanceOf(error);
-      expect(missions.update).not.toHaveBeenCalled();
+      expect(manager.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['M-Tec fails', () => location.getOdometer.mockRejectedValueOnce(new Error('External service error'))],
+      ['the odometer is not found', () => location.getOdometer.mockResolvedValueOnce({ odometer: 'notfound' })],
+    ])('should still record the departure without mileage when %s', async (_label, setup) => {
+      setup();
+      missions.findOne.mockResolvedValueOnce(ownMission());
+      await service.eventMission('departure', 3, event(), 34);
+      expect(manager.update).toHaveBeenCalledWith(Mission, 3, expect.objectContaining({ departureMileageKm: null, statusId: MISSION_STATUS('ON_ROUTE') }));
     });
 
     it('should refuse a time in the future and a return before the departure', async () => {

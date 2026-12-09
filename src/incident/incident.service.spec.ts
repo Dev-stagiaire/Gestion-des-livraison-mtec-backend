@@ -106,12 +106,6 @@ describe('IncidentService', () => {
       expect(incidents.findOne).toHaveBeenCalled();
     });
 
-    it('should save the signature sent by the mobile application', async () => {
-      const signature = "data:image/svg+xml;utf8,%3Csvg%3E%3C%2Fsvg%3E";
-      await service.reportIncident(21, createDto({ signature }), 34);
-      expect(incidents.save).toHaveBeenCalledWith(expect.objectContaining({ signature }));
-    });
-
     it('should throw NotFoundException for an unknown delivery', async () => {
       deliveries.findOneBy.mockResolvedValue(null);
       await expect(service.reportIncident(99, createDto(), 34)).rejects.toBeInstanceOf(NotFoundException);

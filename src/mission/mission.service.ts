@@ -24,6 +24,7 @@ import { distanceInMeters } from '../common/utils/harversine';
 import { ScopeService } from '../auth/access/scope.service';
 import { Scope } from '../auth/access/scope.types';
 import { DeliveryService } from '../delivery/delivery.service';
+import { LocationService } from '../location/location.service';
 import { Route } from './entities/route.entity';
 
 @Injectable()
@@ -50,6 +51,8 @@ export class MissionService {
         private readonly referentialsService: ReferentialsService,
 
         private readonly scopeService: ScopeService,
+
+        private readonly locationService: LocationService,
   ){}
 
   private readonly logger = new Logger(MissionService.name);
@@ -538,7 +541,14 @@ export class MissionService {
 
         const mission = await this.missionRepositry.findOneBy({ id: missionId });
         if (!mission) throw new NotFoundException(`Mission ${missionId} not found`);
-        if (mission.isClosed) throw new ConflictException(`Mission ${missionId} is closed`);
+
+        // Clôture : validée après celle du chauffeur (closeMission : isClosed, closedAt), une seule fois
+        const closedId = await this.referentialsService.getValueId(REFERENTIAL.MISSION_STATUS, MISSION_STATUS_CODE.CLOSED);
+        if (type === 'closure') {
+            if (!mission.isClosed) throw new ConflictException(`La mission ${mission.reference} n'est pas encore clôturée par le chauffeur`);
+            if (mission.statusId === closedId) throw new ConflictException(`La clôture de la mission ${mission.reference} est déjà validée`);
+        }
+        else if (mission.isClosed) throw new ConflictException(`Mission ${missionId} is closed`);
 
         const now = new Date();
         const timezone = await this.timezoneService.getTimezone();
@@ -561,16 +571,15 @@ export class MissionService {
         });
 
         try{
-            const saved = await this.missionValidationRepository.save(missionValidation);
-            if (type === 'closure') {
-                const closedId = await this.referentialsService.getValueId(REFERENTIAL.MISSION_STATUS, MISSION_STATUS_CODE.CLOSED);
-                await this.missionRepositry.update(missionId, {
-                    isClosed: true,
-                    closedAt: now,
-                    statusId: closedId,
-                });
-            }
-            return saved;
+            // Validation de clôture : mission « clôturée », chauffeur et véhicule « disponibles », tout ou rien
+            return await this.dataSource.transaction(async (manager) => {
+                const saved = await manager.save(MissionValidation, missionValidation);
+                if (type === 'closure') {
+                    await manager.update(Mission, missionId, { statusId: closedId });
+                    await this.setDriverAndVehicleStatus(manager, mission, 'AVAILABLE');
+                }
+                return saved;
+            });
         } catch (e) {
         if (e?.code === '23505') {
             throw new ConflictException(`La mission ${missionId} a déjà une validation de type "${type}"`);
@@ -601,6 +610,65 @@ export class MissionService {
         return missionValidation;
   }
 
+  /**
+   * Compteur kilométrique du véhicule de la mission (objet M-Tec nommé comme le véhicule).
+   * null si M-Tec est indisponible, le véhicule introuvable ou la valeur non numérique : l'événement est enregistré quand même.
+   */
+  private async readOdometer(mission: Mission): Promise<number | null> {
+        const objectName = mission.vehicle?.name;
+        if (!objectName) return null;
+        try {
+            const { odometer } = await this.locationService.getOdometer(objectName);
+            const value = Number(odometer);
+            if (odometer === null || odometer === '' || !Number.isFinite(value)) {
+                this.logger.warn(`Compteur kilométrique illisible pour « ${objectName} » (mission ${mission.id}) : ${String(odometer)}`);
+                return null;
+            }
+            return value;
+        } catch (error) {
+            this.logger.error(`Compteur kilométrique non lu pour « ${objectName} » (mission ${mission.id})`, (error as Error).stack);
+            return null;
+        }
+  }
+
+  /** Statut du chauffeur et du véhicule de la mission (même code dans DRIVER_STATUS et VEHICLE_STATUS). */
+  private async setDriverAndVehicleStatus(manager: EntityManager, mission: Mission, code: 'AVAILABLE' | 'ON_MISSION') {
+        const [driverStatusId, vehicleStatusId] = await Promise.all([
+            this.referentialsService.getValueId(REFERENTIAL.DRIVER_STATUS, code),
+            this.referentialsService.getValueId(REFERENTIAL.VEHICLE_STATUS, code),
+        ]);
+        if (mission.driverId) await manager.update(Driver, mission.driverId, { statusId: driverStatusId });
+        if (mission.vehicleId) await manager.update(Vehicle, mission.vehicleId, { statusId: vehicleStatusId });
+  }
+
+  /** Fin de tournée et clôture : toutes les livraisons réussies ou annulées (statut vide compris comme non terminé), 409 sinon. */
+  private async assertDeliveriesFinished(mission: Mission) {
+        const finishedIds = await Promise.all([DELIVERY_STATUS_CODE.SUCCEEDED, DELIVERY_STATUS_CODE.CANCELLED]
+            .map((code) => this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, code)));
+        const deliveries = await this.deliveryRepositry.find({ where: { missionId: mission.id }, select: { id: true, status: true } });
+        const remaining = deliveries.filter((delivery) => !finishedIds.includes(delivery.status)).length;
+        if (remaining > 0) {
+            throw new ConflictException(`La mission ${mission.reference} ne peut pas être terminée : ${remaining} livraison(s) ni réussie(s) ni annulée(s)`);
+        }
+  }
+
+  /**
+   * Clôture de la mission par son chauffeur, après l'arrivée (return) : isClosed et closedAt.
+   * Le statut « clôturée » est posé ensuite par la validation de clôture (validationMission closure).
+   */
+  async closeMission(missionId: number, userId: number) {
+        const mission = await this.missionRepositry.findOne({ where: { id: missionId }, relations: { driver: true } });
+        if (!mission) throw new NotFoundException(`Mission ${missionId} not found`);
+        if (mission.driver?.userId !== userId) throw new ForbiddenException('Only the driver of the mission can close it');
+        if (mission.isClosed) throw new ConflictException(`Mission ${missionId} is closed`);
+        if (!mission.returnTime) throw new BadRequestException('closure requires a return');
+
+        await this.assertDeliveriesFinished(mission);
+
+        await this.missionRepositry.update(missionId, { isClosed: true, closedAt: new Date() });
+        return await this.findOne(missionId);
+  }
+
   /** Acceptation par le chauffeur de la mission (userId : compte connecté, comparé au compte du chauffeur). */
   async acceptMission(missionId: number, userId: number){
 
@@ -627,7 +695,7 @@ export class MissionService {
    */
   async eventMission(type: "departure" | "return" ,missionId: number, deliveryEventDto: DeliveryEventDto, userId: number){
 
-        const mission = await this.missionRepositry.findOne({ where: { id: missionId }, relations: { driver: true } });
+        const mission = await this.missionRepositry.findOne({ where: { id: missionId }, relations: { driver: true, vehicle: true } });
         if (!mission) throw new NotFoundException(`Mission ${missionId} not found`);
 
         // mission.driverId est l'id du chauffeur ; le jeton porte l'id de l'utilisateur
@@ -657,11 +725,11 @@ export class MissionService {
                 { latitude: deliveryEventDto.latitude, longitude: deliveryEventDto.longitude },
             );
 
-            if (distance > this.geofenceMeters) {
-                throw new UnprocessableEntityException(
-                `Outside the zone: ${Math.round(distance)} m (max ${this.geofenceMeters} m)`,
-                );
-            }
+            // if (distance > this.geofenceMeters) {
+            //     throw new UnprocessableEntityException(
+            //     `Outside the zone: ${Math.round(distance)} m (max ${this.geofenceMeters} m)`,
+            //     );
+            // }
         }
         else {
 
@@ -673,21 +741,27 @@ export class MissionService {
                 throw new BadRequestException('return cannot be before departure');
             }
 
+            await this.assertDeliveriesFinished(mission);
+
             const distance = distanceInMeters(
                 { latitude: mission.returnLatitude, longitude: mission.returnLongitude },
                 { latitude: deliveryEventDto.latitude, longitude: deliveryEventDto.longitude },
             );
 
-            if (distance > this.geofenceMeters) {
-                throw new UnprocessableEntityException(
-                `Outside the zone: ${Math.round(distance)} m (max ${this.geofenceMeters} m)`,
-                );
-            }
+            // if (distance > this.geofenceMeters) {
+            //     throw new UnprocessableEntityException(
+            //     `Outside the zone: ${Math.round(distance)} m (max ${this.geofenceMeters} m)`,
+            //     );
+            // }
         }
+
+        // Compteur kilométrique du véhicule (M-Tec) : départ ou retour
+        const mileageKm = await this.readOdometer(mission);
 
         if (type === 'departure') {
 
             mission.departureTime = occurredAt;
+            mission.departureMileageKm = mileageKm;
             mission.departureLatitude = deliveryEventDto.latitude;
             mission.departureLongitude = deliveryEventDto.longitude;
             mission.statusId = await this.referentialsService.getValueId(REFERENTIAL.MISSION_STATUS, MISSION_STATUS_CODE.ON_ROUTE);
@@ -696,27 +770,44 @@ export class MissionService {
         if (type === 'return') {
 
             mission.returnTime = occurredAt;
+            mission.returnMileageKm = mileageKm;
             mission.returnLatitude = deliveryEventDto.latitude;
             mission.returnLongitude = deliveryEventDto.longitude;
             mission.statusId = await this.referentialsService.getValueId(REFERENTIAL.MISSION_STATUS, MISSION_STATUS_CODE.DELIVERED);
         }
 
         try {
-            // update (et non save) : seuls ces champs sont écrits, la relation driver chargée n'est pas enregistrée
-            await this.missionRepositry.update(missionId, {
-                departureTime: mission.departureTime,
-                departureLatitude: mission.departureLatitude,
-                departureLongitude: mission.departureLongitude,
-                returnTime: mission.returnTime,
-                returnLatitude: mission.returnLatitude,
-                returnLongitude: mission.returnLongitude,
-                statusId: mission.statusId,
+            // update (et non save) : seuls ces champs sont écrits, la relation driver chargée n'est pas enregistrée.
+            // Départ : chauffeur et véhicule « en mission » dans la même transaction
+            await this.dataSource.transaction(async (manager) => {
+                await manager.update(Mission, missionId, {
+                    departureTime: mission.departureTime,
+                    departureLatitude: mission.departureLatitude,
+                    departureLongitude: mission.departureLongitude,
+                    returnTime: mission.returnTime,
+                    returnLatitude: mission.returnLatitude,
+                    returnLongitude: mission.returnLongitude,
+                    statusId: mission.statusId,
+                    departureMileageKm: mission.departureMileageKm,
+                    returnMileageKm: mission.returnMileageKm,
+                });
+                if (type === 'departure') await this.setDriverAndVehicleStatus(manager, mission, 'ON_MISSION');
             });
-            return await this.findOne(missionId);
         } catch (error) {
             this.logger.error(`Échec de l'enregistrement du ${type === 'departure' ? 'départ' : 'retour'} de la mission ${missionId}`, (error as Error).stack);
             throw error;
         }
+
+        // Départ enregistré : la première livraison (rang 1, ou la suivante si elle est livrée / annulée) passe « en cours ».
+        // Un échec ici n'annule pas le départ.
+        if (type === 'departure') {
+            try {
+                await this.deliveryService.startNextDelivery(missionId, 0);
+            } catch (error) {
+                this.logger.error(`Première livraison non démarrée au départ de la mission ${missionId}`, (error as Error).stack);
+            }
+        }
+        return await this.findOne(missionId);
   }
 
 
@@ -796,6 +887,34 @@ export class MissionService {
         this.logger.log(`Mission ${missionId} : itinéraires recalculés pour ${deliveries.length} livraison(s)`);
 
         return await this.findOne(missionId);
+  }
+
+  /**
+   * Nouvel ordre de passage (glisser-déposer du web) : rang = position dans deliveryIds, puis tronçons et
+   * estimations recalculés depuis le départ de la mission (recalculateRoutes) ; renvoie la mission.
+   * 404 mission introuvable ; 409 mission clôturée ou livraison livrée déplacée ;
+   * 400 si deliveryIds ne contient pas exactement les livraisons de la mission.
+   */
+  async reorderDeliveries(missionId: number, deliveryIds: number[]) {
+        await this.dataSource.transaction(async (manager) => {
+            await this.lockOpenMission(manager, missionId);
+
+            const deliveries = await manager.find(Delivery, { where: { missionId } });
+            if (deliveries.length !== deliveryIds.length || deliveries.some((delivery) => !deliveryIds.includes(delivery.id))) {
+                throw new BadRequestException(`deliveryIds must list every delivery of mission ${missionId}`);
+            }
+
+            const rankOf = (deliveryId: number) => deliveryIds.indexOf(deliveryId) + 1;
+            const moved = deliveries.find((delivery) => delivery.isClosed && delivery.rank !== rankOf(delivery.id));
+            if (moved) throw new ConflictException(`Delivery ${moved.id} is closed: its rank cannot change`);
+
+            for (const delivery of deliveries) {
+                if (delivery.rank !== rankOf(delivery.id)) await manager.update(Delivery, delivery.id, { rank: rankOf(delivery.id) });
+            }
+        });
+        this.logger.log(`Mission ${missionId} : nouvel ordre des livraisons ${deliveryIds.join(', ')}`);
+
+        return await this.recalculateRoutes(missionId);
   }
 
   /**

@@ -8,7 +8,7 @@ export class IncidentAttachement extends BaseEntity{
     @Column({  name: 'check_local_id', type:'uuid', unique: true})
     checkLocalId: string
 
-    @Column({ name: 'incident_id'})
+    @Column({ name: 'incident_id', nullable: true})
     incidentId: number;
 
     @ManyToOne(() => Incident, (incident) => incident.attachements, { onDelete: 'CASCADE'})
