@@ -19,6 +19,7 @@ import { FilterMissionDto } from './dto/filter-mission.dto';
 import { ScopeService } from '../auth/access/scope.service';
 import { DeliveryService } from '../delivery/delivery.service';
 import { LocationService } from '../location/location.service';
+import { EventsService } from '../events/events.service';
 import { Route } from './entities/route.entity';
 
 const TZ = 'Indian/Antananarivo';
@@ -53,6 +54,7 @@ describe('MissionService', () => {
   let service: MissionService;
   let deliveryService: { create: jest.Mock; createRoute: jest.Mock; restoreAbandoned: jest.Mock; startNextDelivery: jest.Mock };
   let location: { getOdometer: jest.Mock };
+  let events: { emit: jest.Mock };
   let missions: {
     create: jest.Mock; save: jest.Mock; findOne: jest.Mock; findOneBy: jest.Mock; find: jest.Mock;
     update: jest.Mock; softDelete: jest.Mock; createQueryBuilder: jest.Mock; findAndCount: jest.Mock;
@@ -130,6 +132,7 @@ describe('MissionService', () => {
     };
     referentials = referentialsServiceMock();
     location = { getOdometer: jest.fn().mockResolvedValue({ odometer: 12345.6 }) };
+    events = { emit: jest.fn() };
     deliveryService = {
       create: jest.fn().mockResolvedValue({}), createRoute: jest.fn().mockResolvedValue(undefined), restoreAbandoned: jest.fn().mockResolvedValue(new Map()),
       startNextDelivery: jest.fn().mockResolvedValue(undefined),
@@ -158,6 +161,7 @@ describe('MissionService', () => {
         { provide: ScopeService, useValue: { getScope: jest.fn().mockResolvedValue({ type: 'all' }) } },
         { provide: DeliveryService, useValue: deliveryService },
         { provide: LocationService, useValue: location },
+        { provide: EventsService, useValue: events },
       ],
     }).compile();
 
@@ -660,9 +664,71 @@ describe('MissionService', () => {
       await expect(service.validationMission(3, 34, 'delivery_plan')).rejects.toBeInstanceOf(ConflictException);
     });
 
+    it('should emit mission.validated after the transaction, with the distinct customers of the mission', async () => {
+      deliveries.find.mockResolvedValue([
+        Object.assign(new Delivery(), { customerId: 5 }), Object.assign(new Delivery(), { customerId: 8 }),
+        Object.assign(new Delivery(), { customerId: 5 }), Object.assign(new Delivery(), { customerId: null }),
+      ]);
+      await service.validationMission(3, 34, 'delivery_plan');
+      expect(events.emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'mission.validated', missionId: 3, driverId: 12, customerIds: [5, 8] }));
+      expect(manager.save.mock.invocationCallOrder[0]).toBeLessThan(events.emit.mock.invocationCallOrder[0]);
+    });
+
+    it('should emit nothing when the validation is refused or the transaction fails', async () => {
+      validations.existsBy.mockResolvedValueOnce(true);
+      await expect(service.validationMission(3, 34, 'delivery_plan')).rejects.toBeInstanceOf(ConflictException);
+      manager.save.mockRejectedValueOnce(new Error('db down'));
+      await expect(service.validationMission(3, 34, 'delivery_plan')).rejects.toThrow('db down');
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('should not fail the validation when the event cannot be emitted', async () => {
+      events.emit.mockImplementationOnce(() => { throw new Error('bus down'); });
+      await expect(service.validationMission(3, 34, 'delivery_plan')).resolves.toBeDefined();
+    });
+
     it('should refuse to validate the plan of a closed mission', async () => {
       missions.findOneBy.mockResolvedValue(buildMission({ isClosed: true }));
       await expect(service.validationMission(3, 34, 'delivery_plan')).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  describe('real-time mission.updated', () => {
+    const own = (overrides: Partial<Mission> = {}) => buildMission({ driver: { id: 12, userId: 34 } as Mission['driver'], ...overrides });
+    const updated = expect.objectContaining({ type: 'mission.updated', missionId: 3, driverId: 12 });
+
+    it('should emit after the acceptance, and nothing on a refused one', async () => {
+      missions.findOne.mockResolvedValueOnce(own());
+      await service.acceptMission(3, 34);
+      expect(events.emit).toHaveBeenCalledWith(updated);
+      expect(missions.update.mock.invocationCallOrder[0]).toBeLessThan(events.emit.mock.invocationCallOrder[0]);
+
+      events.emit.mockClear();
+      missions.findOne.mockResolvedValueOnce(own({ isAccepted: true }));
+      await expect(service.acceptMission(3, 34)).rejects.toBeInstanceOf(ConflictException);
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('should emit after the departure and after the closure by the driver', async () => {
+      validations.existsBy.mockResolvedValue(true);
+      missions.findOne.mockResolvedValueOnce(own({ departureTime: null, returnTime: null }));
+      await service.eventMission('departure', 3, { occurredAt: new Date(Date.now() - 600_000).toISOString(), latitude: -18.9, longitude: 47.5 }, 34);
+      expect(events.emit).toHaveBeenCalledWith(updated);
+
+      events.emit.mockClear();
+      missions.findOne.mockResolvedValueOnce(own({ departureTime: new Date(), returnTime: new Date() }));
+      deliveries.find.mockResolvedValueOnce([{ id: 1, status: refId(REFERENTIAL.DELIVERY_STATUS, 'SUCCEEDED') }]);
+      await service.closeMission(3, 34);
+      expect(events.emit).toHaveBeenCalledWith(updated);
+    });
+
+    it('should emit nothing when the departure transaction fails', async () => {
+      validations.existsBy.mockResolvedValue(true);
+      missions.findOne.mockResolvedValueOnce(own({ departureTime: null, returnTime: null }));
+      manager.update.mockRejectedValueOnce(new Error('db down'));
+      await expect(service.eventMission('departure', 3, { occurredAt: new Date().toISOString(), latitude: -18.9, longitude: 47.5 }, 34))
+        .rejects.toThrow('db down');
+      expect(events.emit).not.toHaveBeenCalled();
     });
   });
 

@@ -15,7 +15,8 @@ export class ScopeService {
   /**
    * Visibilité du compte connecté. userId vient TOUJOURS du jeton (@CurrentUser().sub), jamais du body ni de l'URL.
    * 403 si le compte n'existe pas, s'il est inactif (tous profils : refus total),
-   * ou s'il est à la fois chauffeur et client (un compte est soit client, soit chauffeur : aucun choix silencieux).
+   * s'il est à la fois chauffeur et client (un compte est soit client, soit chauffeur : aucun choix silencieux),
+   * ou s'il a le rôle CLIENT sans fiche client liée.
    */
   async getScope(userId: number): Promise<Scope> {
 
@@ -34,6 +35,8 @@ export class ScopeService {
       }
       if (user.driver) return { type: 'driver', driverId: user.driver.id };
       if (user.customer) return { type: 'customer', customerId: user.customer.id };
+      // Rôle CLIENT sans fiche client liée : pas de repli sur « all » (il verrait toutes les données)
+      if (user.role?.name === 'CLIENT') throw new ForbiddenException('Fiche client manquante');
       return { type: 'all' };
   }
 }

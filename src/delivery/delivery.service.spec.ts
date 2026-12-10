@@ -13,6 +13,7 @@ import { ReferentialsService } from '../referentials/referentials.service';
 import { REFERENTIAL } from '../referentials/referential-codes.const';
 import { refId, referentialsServiceMock } from '../referentials/testing/referentials.mock';
 import { ScopeService } from '../auth/access/scope.service';
+import { EventsService } from '../events/events.service';
 import { HttpService } from '@nestjs/axios';
 import { of, throwError } from 'rxjs';
 import { Route } from '../mission/entities/route.entity';
@@ -72,6 +73,7 @@ describe('DeliveryService', () => {
   let routes: { create: jest.Mock; save: jest.Mock; find: jest.Mock };
   let http: { post: jest.Mock };
   let attachements: { findOneBy: jest.Mock; create: jest.Mock; save: jest.Mock };
+  let events: { emit: jest.Mock };
 
   beforeEach(async () => {
     deliveries = {
@@ -102,6 +104,7 @@ describe('DeliveryService', () => {
       find: jest.fn().mockResolvedValue([]),
     };
     http = { post: jest.fn() };
+    events = { emit: jest.fn() };
     attachements = {
       findOneBy: jest.fn().mockResolvedValue(null),
       create: jest.fn((data: Partial<IncidentAttachement>) => Object.assign(new IncidentAttachement(), data)),
@@ -123,6 +126,7 @@ describe('DeliveryService', () => {
         { provide: ScopeService, useValue: { getScope: jest.fn().mockResolvedValue({ type: 'all' }) } },
         { provide: getRepositoryToken(Route), useValue: routes },
         { provide: HttpService, useValue: http },
+        { provide: EventsService, useValue: events },
       ],
     }).compile();
 
@@ -317,7 +321,7 @@ describe('DeliveryService', () => {
     const event = (overrides: Record<string, unknown> = {}) => ({ occurredAt: minutesAgo(1), ...NEAR, accuracy: 5, ...overrides });
 
     it('should record the arrival inside the geofence and set the delivery in progress', async () => {
-      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ status: DELIVERY_STATUS('IN_PROGRESS') }));
       const saved = await service.eventAtSite('arrival', 21, event(), 34);
       expect(saved.status).toBe(DELIVERY_STATUS('IN_PROGRESS'));
       expect(saved.arrivalDistance).toBeGreaterThan(0);
@@ -337,7 +341,7 @@ describe('DeliveryService', () => {
     });
 
     it('should refuse an arrival outside the geofence (422)', async () => {
-      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ status: DELIVERY_STATUS('IN_PROGRESS') }));
       await expect(service.eventAtSite('arrival', 21, event(FAR), 34)).rejects.toBeInstanceOf(UnprocessableEntityException);
     });
 
@@ -349,6 +353,13 @@ describe('DeliveryService', () => {
     it('should refuse a second arrival', async () => {
       deliveries.findOneBy.mockResolvedValue(buildDelivery({ arrivedAt: new Date(minutesAgo(10)) }));
       await expect(service.eventAtSite('arrival', 21, event(), 34)).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('should refuse the arrival of a delivery that is not in progress (409)', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ status: DELIVERY_STATUS('PLANNED') }));
+      await expect(service.eventAtSite('arrival', 21, event(), 34))
+        .rejects.toThrow(new ConflictException('only the delivery in progress can receive an arrival'));
+      expect(deliveries.save).not.toHaveBeenCalled();
     });
 
     it('should refuse a closure without arrival', async () => {
@@ -368,6 +379,42 @@ describe('DeliveryService', () => {
       expect(saved).toEqual(expect.objectContaining({ isClosed: true, status: DELIVERY_STATUS('SUCCEEDED') }));
       expect(notes.update).toHaveBeenCalledWith(40, { status: refId(REFERENTIAL.DELIVERY_NOTE_STATUS, 'DELIVERED') });
       expect(deliveries.update).toHaveBeenCalledWith(22, { status: DELIVERY_STATUS('IN_PROGRESS') });
+    });
+
+    describe('real-time events', () => {
+      it('should emit delivery.arrived after the save, with the driver and the customer of the delivery', async () => {
+        deliveries.findOneBy.mockResolvedValue(buildDelivery({ status: DELIVERY_STATUS('IN_PROGRESS'), customerId: 5 }));
+        await service.eventAtSite('arrival', 21, event(), 34);
+        expect(events.emit).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'delivery.arrived', missionId: 3, deliveryId: 21, driverId: 12, customerIds: [5],
+        }));
+        expect(deliveries.save.mock.invocationCallOrder[0]).toBeLessThan(events.emit.mock.invocationCallOrder[0]);
+      });
+
+      it('should emit delivery.closed after the closure', async () => {
+        deliveries.findOneBy.mockResolvedValue(buildDelivery({ arrivedAt: new Date(minutesAgo(10)), signature: 77 }));
+        await service.eventAtSite('closure', 21, event(), 34);
+        expect(events.emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'delivery.closed', deliveryId: 21, customerIds: [] }));
+      });
+
+      it('should emit nothing when the save fails', async () => {
+        deliveries.findOneBy.mockResolvedValue(buildDelivery({ status: DELIVERY_STATUS('IN_PROGRESS') }));
+        deliveries.save.mockRejectedValueOnce(new Error('db down'));
+        await expect(service.eventAtSite('arrival', 21, event(), 34)).rejects.toThrow('db down');
+        expect(events.emit).not.toHaveBeenCalled();
+      });
+
+      it('should emit nothing on a resent arrival (409)', async () => {
+        deliveries.findOneBy.mockResolvedValue(buildDelivery({ arrivedAt: new Date(minutesAgo(10)) }));
+        await expect(service.eventAtSite('arrival', 21, event(), 34)).rejects.toBeInstanceOf(ConflictException);
+        expect(events.emit).not.toHaveBeenCalled();
+      });
+
+      it('should not fail the arrival when the event cannot be emitted', async () => {
+        deliveries.findOneBy.mockResolvedValue(buildDelivery({ status: DELIVERY_STATUS('IN_PROGRESS') }));
+        events.emit.mockImplementationOnce(() => { throw new Error('bus down'); });
+        await expect(service.eventAtSite('arrival', 21, event(), 34)).resolves.toEqual(expect.objectContaining({ id: 21 }));
+      });
     });
 
     it('should refuse the closure of a delivery without signature (422)', async () => {
@@ -395,10 +442,11 @@ describe('DeliveryService', () => {
     const checkLocalId = '0b6f3a54-6a3e-4d3f-9a0e-2f5f1b7c9d11';
 
     it('should save the PNG as an attachement and link it to the delivery', async () => {
-      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ arrivedAt: new Date(minutesAgo(10)) }));
       await expect(service.saveSignature(21, checkLocalId, file, 34)).resolves.toEqual({ id: 21, signature: 77 });
       expect(attachements.save).toHaveBeenCalledWith(expect.objectContaining({ checkLocalId, fileName: 'sig.png', mimeType: 'image/png' }));
       expect(deliveries.update).toHaveBeenCalledWith(21, { signature: 77 });
+      expect(events.emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'delivery.signed', missionId: 3, deliveryId: 21, driverId: 12 }));
     });
 
     it('should answer the same way when the same signature is sent again (offline queue)', async () => {
@@ -406,6 +454,7 @@ describe('DeliveryService', () => {
       attachements.findOneBy.mockResolvedValue(Object.assign(new IncidentAttachement(), { id: 77, checkLocalId }));
       await expect(service.saveSignature(21, checkLocalId, file, 34)).resolves.toEqual({ id: 21, signature: 77 });
       expect(attachements.save).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
     });
 
     it('should refuse a user who is not the driver of the mission', async () => {
@@ -421,6 +470,12 @@ describe('DeliveryService', () => {
       await expect(service.saveSignature(21, checkLocalId, file, 34)).rejects.toBeInstanceOf(ConflictException);
     });
 
+    it('should refuse a signature before the arrival on the site (400) and delete the file', async () => {
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ arrivedAt: null }));
+      await expect(service.saveSignature(21, checkLocalId, file, 34)).rejects.toThrow(new BadRequestException('signature requires an arrival'));
+      expect(attachements.save).not.toHaveBeenCalled();
+    });
+
     it('should require the file', async () => {
       await expect(service.saveSignature(21, checkLocalId, undefined, 34)).rejects.toBeInstanceOf(BadRequestException);
     });
@@ -430,7 +485,7 @@ describe('DeliveryService', () => {
     const event = (overrides: Record<string, unknown> = {}) => ({ occurredAt: minutesAgo(1), ...NEAR, accuracy: 5, ...overrides });
 
     it('should throw BadRequestException when the delivery has no coordinates', async () => {
-      deliveries.findOneBy.mockResolvedValue(buildDelivery({ recipientAddressLatitude: null as unknown as number }));
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ status: DELIVERY_STATUS('IN_PROGRESS'), recipientAddressLatitude: null as unknown as number }));
       await expect(service.eventAtSite('arrival', 21, event(), 34)).rejects.toBeInstanceOf(BadRequestException);
     });
 
@@ -441,7 +496,7 @@ describe('DeliveryService', () => {
     // Comportement douteux (rapporté, non corrigé) : une mission clôturée accepte encore arrivée et clôture
     it.failing('should refuse an event on a closed mission', async () => {
       missions.findOneBy.mockResolvedValue(buildMission({ isClosed: true }));
-      deliveries.findOneBy.mockResolvedValue(buildDelivery());
+      deliveries.findOneBy.mockResolvedValue(buildDelivery({ status: DELIVERY_STATUS('IN_PROGRESS') }));
       await expect(service.eventAtSite('arrival', 21, event(), 34)).rejects.toBeInstanceOf(ConflictException);
     });
   });

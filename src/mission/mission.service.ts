@@ -25,6 +25,8 @@ import { ScopeService } from '../auth/access/scope.service';
 import { Scope } from '../auth/access/scope.types';
 import { DeliveryService } from '../delivery/delivery.service';
 import { LocationService } from '../location/location.service';
+import { EventsService } from '../events/events.service';
+import { MissionEventType } from '../events/events.types';
 import { Route } from './entities/route.entity';
 
 @Injectable()
@@ -53,6 +55,8 @@ export class MissionService {
         private readonly scopeService: ScopeService,
 
         private readonly locationService: LocationService,
+
+        private readonly eventsService: EventsService,
   ){}
 
   private readonly logger = new Logger(MissionService.name);
@@ -572,7 +576,7 @@ export class MissionService {
 
         try{
             // Validation de clôture : mission « clôturée », chauffeur et véhicule « disponibles », tout ou rien
-            return await this.dataSource.transaction(async (manager) => {
+            const validation = await this.dataSource.transaction(async (manager) => {
                 const saved = await manager.save(MissionValidation, missionValidation);
                 if (type === 'closure') {
                     await manager.update(Mission, missionId, { statusId: closedId });
@@ -580,11 +584,33 @@ export class MissionService {
                 }
                 return saved;
             });
+            // Temps réel : seulement après la transaction validée (emitEvent ne lève jamais)
+            await this.emitEvent('mission.validated', mission);
+            return validation;
         } catch (e) {
         if (e?.code === '23505') {
             throw new ConflictException(`La mission ${missionId} a déjà une validation de type "${type}"`);
         }
         throw e;
+        }
+  }
+
+  /**
+   * Événement temps réel de la mission (validation, acceptation, départ, retour, clôture par le chauffeur) :
+   * clients = clients des livraisons de la mission. Ne lève jamais : un échec est journalisé sans faire échouer l'action.
+   */
+  private async emitEvent(type: MissionEventType, mission: Mission) {
+        try {
+            const deliveries = await this.deliveryRepositry.find({ select: { customerId: true }, where: { missionId: mission.id } });
+            this.eventsService.emit({
+                type,
+                missionId: mission.id,
+                driverId: mission.driverId,
+                customerIds: [...new Set(deliveries.map((delivery) => delivery.customerId).filter((id): id is number => !!id))],
+                occurredAt: new Date().toISOString(),
+            });
+        } catch (error) {
+            this.logger.error(`Événement ${type} non diffusé (mission ${mission.id})`, (error as Error).stack);
         }
   }
 
@@ -666,6 +692,7 @@ export class MissionService {
         await this.assertDeliveriesFinished(mission);
 
         await this.missionRepositry.update(missionId, { isClosed: true, closedAt: new Date() });
+        await this.emitEvent('mission.updated', mission);
         return await this.findOne(missionId);
   }
 
@@ -679,6 +706,7 @@ export class MissionService {
         if (mission.driver?.userId === userId) {
             
             await this.missionRepositry.update(missionId, { isAccepted: true, acceptedAt: new Date() });
+            await this.emitEvent('mission.updated', mission);
             return await this.findOne(missionId);
         }
         else{
@@ -807,6 +835,8 @@ export class MissionService {
                 this.logger.error(`Première livraison non démarrée au départ de la mission ${missionId}`, (error as Error).stack);
             }
         }
+        // Temps réel : après l'enregistrement (et le démarrage de la première livraison au départ)
+        await this.emitEvent('mission.updated', mission);
         return await this.findOne(missionId);
   }
 

@@ -15,6 +15,8 @@ import { ReferentialsService } from '../referentials/referentials.service';
 import { DELIVERY_STATUS_CODE, REFERENTIAL } from '../referentials/referential-codes.const';
 import { refId, referentialsServiceMock } from '../referentials/testing/referentials.mock';
 import { ScopeService } from '../auth/access/scope.service';
+import { EventsService } from '../events/events.service';
+import { Mission } from '../mission/entities/mission.entity';
 
 const CUSTOMER_ABSENT = refId(REFERENTIAL.INCIDENT_TYPE, 'CUSTOMER_ABSENT');
 
@@ -45,7 +47,8 @@ describe('IncidentService', () => {
     findAndCount: jest.Mock; softDelete: jest.Mock; createQueryBuilder: jest.Mock;
   };
   let attachements: { create: jest.Mock; save: jest.Mock; existsBy: jest.Mock; countBy: jest.Mock; findOneBy: jest.Mock };
-  let deliveries: { findOneBy: jest.Mock };
+  let deliveries: { findOneBy: jest.Mock; findOne: jest.Mock };
+  let events: { emit: jest.Mock };
   const maxEnv = process.env.MAX_ATTACHEMENT;
 
   beforeEach(async () => {
@@ -68,7 +71,14 @@ describe('IncidentService', () => {
       countBy: jest.fn().mockResolvedValue(0),
       findOneBy: jest.fn().mockResolvedValue(null),
     };
-    deliveries = { findOneBy: jest.fn().mockResolvedValue(Object.assign(new Delivery(), { id: 21 })) };
+    deliveries = {
+      findOneBy: jest.fn().mockResolvedValue(Object.assign(new Delivery(), { id: 21, arrivedAt: new Date() })),
+      // Lecture de l'événement temps réel : livraison avec sa mission (chauffeur) et son client
+      findOne: jest.fn().mockResolvedValue(Object.assign(new Delivery(), {
+        id: 21, missionId: 3, customerId: 5, mission: Object.assign(new Mission(), { id: 3, driverId: 12 }),
+      })),
+    };
+    events = { emit: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -80,6 +90,7 @@ describe('IncidentService', () => {
         { provide: ReferentialsService, useValue: referentialsServiceMock() },
         // Visibilité : compte « all » (administration) ; chauffeur / client testés en e2e (incident-scope)
         { provide: ScopeService, useValue: { getScope: jest.fn().mockResolvedValue({ type: 'all' }) } },
+        { provide: EventsService, useValue: events },
       ],
     }).compile();
 
@@ -118,6 +129,12 @@ describe('IncidentService', () => {
       expect(incidents.save).not.toHaveBeenCalled();
     });
 
+    it('should refuse an incident before the arrival on the site (400)', async () => {
+      deliveries.findOneBy.mockResolvedValue(Object.assign(new Delivery(), { id: 21, arrivedAt: null }));
+      await expect(service.reportIncident(21, createDto(), 34)).rejects.toThrow(new BadRequestException('incident requires an arrival'));
+      expect(incidents.save).not.toHaveBeenCalled();
+    });
+
     it('should refuse a type that is not a value of INCIDENT_TYPE', async () => {
       await expect(service.reportIncident(21, createDto({ type: 9999 }), 34)).rejects.toThrow('type');
       expect(incidents.save).not.toHaveBeenCalled();
@@ -126,6 +143,42 @@ describe('IncidentService', () => {
     it('should throw ConflictException when the same checkLocalId is sent again', async () => {
       incidents.existsBy.mockResolvedValue(true);
       await expect(service.reportIncident(21, createDto(), 34)).rejects.toBeInstanceOf(ConflictException);
+    });
+  });
+
+  describe('real-time events', () => {
+    it('should emit incident.created after the save, with the driver and the customer of the delivery', async () => {
+      await service.reportIncident(21, createDto(), 34);
+      expect(events.emit).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'incident.created', missionId: 3, deliveryId: 21, incidentId: 9, driverId: 12, customerIds: [5],
+      }));
+      expect(incidents.save.mock.invocationCallOrder[0]).toBeLessThan(events.emit.mock.invocationCallOrder[0]);
+    });
+
+    it('should emit incident.attachment_added after the photo is saved', async () => {
+      incidents.existsBy.mockResolvedValue(true);
+      incidents.findOneBy.mockResolvedValue(Object.assign(new Incident(), { id: 9, deliveryId: 21 }));
+      await service.addAttachements(9, 'photo-1', photo);
+      expect(events.emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'incident.attachment_added', incidentId: 9, deliveryId: 21 }));
+    });
+
+    it('should emit nothing on a resent incident or photo (409)', async () => {
+      incidents.existsBy.mockResolvedValue(true);
+      await expect(service.reportIncident(21, createDto(), 34)).rejects.toBeInstanceOf(ConflictException);
+      attachements.existsBy.mockResolvedValue(true);
+      await expect(service.addAttachements(9, 'photo-1', photo)).rejects.toBeInstanceOf(ConflictException);
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('should emit nothing when the save fails', async () => {
+      incidents.save.mockRejectedValueOnce(new Error('db down'));
+      await expect(service.reportIncident(21, createDto(), 34)).rejects.toThrow('db down');
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('should not fail the incident when the event cannot be emitted', async () => {
+      events.emit.mockImplementationOnce(() => { throw new Error('bus down'); });
+      await expect(service.reportIncident(21, createDto(), 34)).resolves.toBeDefined();
     });
   });
 

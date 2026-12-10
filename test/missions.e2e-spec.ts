@@ -11,6 +11,7 @@ import { Driver } from '../src/drivers/entities/driver.entity';
 import { Mission } from '../src/mission/entities/mission.entity';
 import { MissionValidation } from '../src/mission/entities/mission-validation.entity';
 import { REFERENTIAL } from '../src/referentials/referential-codes.const';
+import { Role } from '../src/role/entities/role.entity';
 import { User } from '../src/user/entities/user.entity';
 import { Vehicle } from '../src/vehicle/entities/vehicule.entity';
 import { createApp, loadRefs } from './e2e-app';
@@ -45,6 +46,16 @@ describe('Missions and deliveries endpoints (e2e)', () => {
       status: ref(REFERENTIAL.DELIVERY_NOTE_STATUS, 'RECEIVED'), priority: ref(REFERENTIAL.DELIVERY_PRIORITY, 'NORMAL'),
     } as Partial<DeliveryNote>);
 
+  // Compte avec un rôle (validations réservées par @AuthorizedRoles) ; rôle partagé par les tests : créé s'il manque, jamais supprimé
+  const tokenWithRole = async (name: string) => {
+    const role = await db.getRepository(Role).findOne({ where: { name } }) ?? await db.getRepository(Role).save({ name, permissions: [] });
+    const id = randomUUID().slice(0, 12);
+    const user = await db.getRepository(User).save({
+      first_name: name, email: `${name.toLowerCase()}.${id}@example.test`, phone: `${name}-${id}`, password: 'x', is_active: true, role,
+    });
+    return app.get(JwtService).signAsync({ sub: user.id });
+  };
+
   beforeAll(async () => {
     app = await createApp();
     db = app.get(DataSource);
@@ -59,8 +70,14 @@ describe('Missions and deliveries endpoints (e2e)', () => {
   beforeEach(async () => {
     tag = randomUUID().replace(/-/g, '').slice(0, 10);
     // Comptes actifs : ScopeService refuse les comptes inactifs (403) sur les routes de lecture
-    planner = await db.getRepository(User).save({ first_name: 'Planner', email: `pl.${tag}@example.test`, phone: `pl-${tag}`, password: 'x', is_active: true });
-    driverUser = await db.getRepository(User).save({ first_name: 'Rivo', email: `dr.${tag}@example.test`, phone: `dr-${tag}`, password: 'x', is_active: true });
+    // Rôle PLANIFICATEUR : exigé par la création de mission (@AuthorizedRoles) ; rôle partagé : créé s'il manque, jamais supprimé
+    const plannerRole = await db.getRepository(Role).findOne({ where: { name: 'PLANIFICATEUR' } })
+      ?? await db.getRepository(Role).save({ name: 'PLANIFICATEUR', permissions: [] });
+    planner = await db.getRepository(User).save({ first_name: 'Planner', email: `pl.${tag}@example.test`, phone: `pl-${tag}`, password: 'x', is_active: true, role: plannerRole });
+    // Rôle DRIVER : exigé par les routes du chauffeur (@AuthorizedRoles) ; rôle partagé : créé s'il manque, jamais supprimé
+    const driverRole = await db.getRepository(Role).findOne({ where: { name: 'DRIVER' } })
+      ?? await db.getRepository(Role).save({ name: 'DRIVER', permissions: [] });
+    driverUser = await db.getRepository(User).save({ first_name: 'Rivo', email: `dr.${tag}@example.test`, phone: `dr-${tag}`, password: 'x', is_active: true, role: driverRole });
     driver = await db.getRepository(Driver).save({
       userId: driverUser.id, name: `Rivo ${tag}`, matricule: `M-${tag}`, phone: '034', licenseNumber: 'B', licenseValidated: '2030-01-01', statusId: ref(REFERENTIAL.DRIVER_STATUS, 'AVAILABLE'),
     });
@@ -198,9 +215,15 @@ describe('Missions and deliveries endpoints (e2e)', () => {
     it('should record one plan validation per day, and close the mission on closure validation', async () => {
       const mission = (await createMission().expect(201)).body;
 
-      await http().patch(`/mission/${mission.id}/validate/planing`).set(as(plannerToken)).expect(200);
-      await http().patch(`/mission/${mission.id}/validate/planing`).set(as(plannerToken)).expect(409);
-      await http().patch(`/mission/${mission.id}/validate/closure`).set(as(plannerToken)).expect(200);
+      // Planning et clôture : rôles ADMIN et RESPONSABLE seulement (plannerToken : rôle PLANIFICATEUR)
+      const responsableToken = await tokenWithRole('RESPONSABLE');
+      await http().patch(`/mission/${mission.id}/validate/planing`).set(as(plannerToken)).expect(403);
+      await http().patch(`/mission/${mission.id}/validate/planing`).set(as(responsableToken)).expect(200);
+      await http().patch(`/mission/${mission.id}/validate/planing`).set(as(responsableToken)).expect(409);
+      await http().patch(`/mission/${mission.id}/validate/closure`).set(as(plannerToken)).expect(403);
+      // Validation possible seulement après la clôture par le chauffeur (closeMission) : simulée ici
+      await db.getRepository(Mission).update(mission.id, { isClosed: true, closedAt: new Date() });
+      await http().patch(`/mission/${mission.id}/validate/closure`).set(as(responsableToken)).expect(200);
 
       const validations = await http().get(`/mission/${mission.id}/validations`).set(as(plannerToken)).expect(200);
       expect(validations.body.data.map((v: MissionValidation) => v.type).sort()).toEqual(['closure', 'delivery_plan']);
@@ -241,9 +264,14 @@ describe('Missions and deliveries endpoints (e2e)', () => {
 
       await event('arrive-at', delivery.id, plannerToken).expect(403);
       await event('close', delivery.id, driverToken).expect(400); // closure before arrival
+      await event('arrive-at', delivery.id, driverToken).expect(409); // pas encore « en cours »
+      // Livraison « en cours » : posée au départ de la mission (startNextDelivery), simulée ici
+      await db.getRepository(Delivery).update(delivery.id, { status: ref(REFERENTIAL.DELIVERY_STATUS, 'IN_PROGRESS') });
       await event('arrive-at', delivery.id, driverToken).expect(201);
       await event('arrive-at', delivery.id, driverToken).expect(409);
-      await event('close', delivery.id, driverToken, { latitude: -18.95 }).expect(422); // ~5,5 km away
+      await event('close', delivery.id, driverToken).expect(422); // signature required before closure
+      // Signature du destinataire : simulée en base (l'envoi du PNG écrirait un fichier dans uploads/)
+      await db.getRepository(Delivery).update(delivery.id, { signature: 1 });
       await event('close', delivery.id, driverToken).expect(201);
 
       await expect(db.getRepository(Delivery).findOneBy({ id: delivery.id })).resolves.toMatchObject({ isClosed: true, status: ref(REFERENTIAL.DELIVERY_STATUS, 'SUCCEEDED') });
@@ -264,6 +292,8 @@ describe('Missions and deliveries endpoints (e2e)', () => {
       await event('return', mission.id, driverToken).expect(400); // return before departure
       await event('departure', mission.id, driverToken, { occurredAt: new Date(Date.now() + 3600_000).toISOString() }).expect(400);
 
+      // Départ seulement après la validation du planning
+      await http().patch(`/mission/${mission.id}/validate/planing`).set(as(await tokenWithRole('RESPONSABLE'))).expect(200);
       const departure = await event('departure', mission.id, driverToken).expect(201);
       expect(departure.body).toMatchObject({ statusId: ref(REFERENTIAL.MISSION_STATUS, 'ON_ROUTE'), status: { code: 'ON_ROUTE' }, departureLatitude: -18.9 });
       await event('departure', mission.id, driverToken).expect(409);

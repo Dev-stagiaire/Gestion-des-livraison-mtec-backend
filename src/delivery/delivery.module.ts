@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { HttpModule } from '@nestjs/axios';
 import { Route } from '../mission/entities/route.entity';
 import { DeliveryService } from './delivery.service';
+import { EventsModule } from '../events/events.module';
 import { DeliveryController } from './delivery.controller';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Delivery } from './entities/delivery.entity';
@@ -22,6 +23,8 @@ import { IncidentAttachement } from '../incident/entities/incident-attachement.e
     HttpModule.register({ timeout: 5000 }),
     // ScopeService : visibilité des livraisons selon le profil du compte connecté
     AuthModule,
+    // EventsService : événements temps réel (arrivée, clôture)
+    EventsModule,
   ],
   controllers: [DeliveryController],
   providers: [DeliveryService, TimezoneService],

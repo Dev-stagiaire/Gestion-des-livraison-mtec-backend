@@ -17,6 +17,7 @@ import { DeliveryNote } from '../delivery-note/entities/delivery-note.entity';
 import { ReferentialsService } from '../referentials/referentials.service';
 import { DELIVERY_NOTE_STATUS_CODE, DELIVERY_STATUS_CODE, PRIORITY_CODE, REFERENTIAL } from '../referentials/referential-codes.const';
 import { ScopeService } from '../auth/access/scope.service';
+import { EventsService } from '../events/events.service';
 import { Scope } from '../auth/access/scope.types';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
@@ -58,6 +59,8 @@ export class DeliveryService {
 
       @InjectRepository(IncidentAttachement)
       private readonly attachementRepository: Repository<IncidentAttachement>,
+
+      private readonly eventsService: EventsService,
   ){}
 
   private readonly logger = new Logger(DeliveryService.name);
@@ -299,7 +302,8 @@ export class DeliveryService {
 
   /**
    * Arrivée ou clôture sur site, déclarée par le chauffeur de la mission (compte connecté).
-   * Arrivée : livraison « en cours » ; clôture : livraison « réussie » et bon de livraison « livré ».
+   * Arrivée : seulement sur la livraison « en cours » (409 sinon : départ ou clôture de la précédente manquant) ;
+   * clôture : livraison « réussie » et bon de livraison « livré ».
    */
   async eventAtSite(type: "arrival" | "closure", deliveryId: number, deliveryEventDto: DeliveryEventDto, userId: number){
 
@@ -312,7 +316,7 @@ export class DeliveryService {
             throw new ConflictException(`Delivery ${deliveryId} is cancelled`);
         }
 
-        await this.assertMissionDriver(delivery, userId);
+        const mission = await this.assertMissionDriver(delivery, userId);
 
         const occurredAt = new Date(deliveryEventDto.occurredAt);
         if (occurredAt.getTime() > Date.now() + 5 * 60 * 1000) {
@@ -322,6 +326,11 @@ export class DeliveryService {
         if (type === 'arrival') {
 
           if (delivery.arrivedAt) throw new ConflictException('arrival already recorded');
+
+          // Livraison « en cours » : posée au départ de la mission puis à la clôture de la précédente (startNextDelivery)
+          if (delivery.status !== await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.IN_PROGRESS)) {
+            throw new ConflictException('only the delivery in progress can receive an arrival');
+          }
         }
         else {
 
@@ -387,6 +396,9 @@ export class DeliveryService {
           throw error;
         }
 
+        // Temps réel : seulement après l'enregistrement réussi (un échec plus haut sort avant)
+        this.emitEvent(type === 'arrival' ? 'delivery.arrived' : 'delivery.closed', saved, mission);
+
         // Clôture enregistrée : la livraison suivante démarre (un échec ici n'annule pas la clôture)
         if (type === 'closure') {
           try {
@@ -428,7 +440,7 @@ export class DeliveryService {
         try {
           const delivery = await this.deliveryRepository.findOneBy({ id: deliveryId });
           if (!delivery) throw new NotFoundException(`Delivery ${deliveryId} not found`);
-          await this.assertMissionDriver(delivery, userId);
+          const mission = await this.assertMissionDriver(delivery, userId);
 
           // Même envoi déjà reçu (renvoi de la file hors ligne) : réponse identique, fichier en double supprimé
           const sent = await this.attachementRepository.findOneBy({ checkLocalId });
@@ -443,12 +455,15 @@ export class DeliveryService {
             throw new ConflictException(`Delivery ${deliveryId} is cancelled`);
           }
           if (delivery.signature) throw new ConflictException('signature already recorded');
+          if (!delivery.arrivedAt) throw new BadRequestException('signature requires an arrival');
 
           const attachement = await this.attachementRepository.save(this.attachementRepository.create({
             checkLocalId, incidentId: null as unknown as number, fileName: file.filename, mimeType: file.mimetype,
           }));
           await this.deliveryRepository.update(deliveryId, { signature: attachement.id });
           this.logger.log(`Livraison ${deliveryId} : signature enregistrée (pièce jointe ${attachement.id})`);
+          // Temps réel : premier envoi seulement (un renvoi identique répond plus haut, sans événement)
+          this.emitEvent('delivery.signed', delivery, mission);
           return { id: delivery.id, signature: attachement.id };
         } catch (error) {
           await unlink(file.path).catch(() => undefined);
@@ -465,7 +480,7 @@ export class DeliveryService {
   }
 
   /** 403 si le compte connecté n'est pas le chauffeur de la mission de la livraison. */
-  private async assertMissionDriver(delivery: Delivery, userId: number) {
+  private async assertMissionDriver(delivery: Delivery, userId: number): Promise<Mission> {
         const mission = await this.missionRepository.findOneBy({ id: delivery.missionId });
         if (!mission) throw new NotFoundException(`Mission ${delivery.missionId} not found`);
 
@@ -473,6 +488,23 @@ export class DeliveryService {
         const driver = await this.driverRepository.findOneBy({ id: mission.driverId });
         if (!driver || driver.userId !== userId) {
             throw new ForbiddenException('Only the driver of the mission can declare this event');
+        }
+        return mission;
+  }
+
+  /** Événement temps réel (EventsService) : un échec de diffusion est journalisé, sans faire échouer la requête. */
+  private emitEvent(type: 'delivery.arrived' | 'delivery.closed' | 'delivery.signed', delivery: Delivery, mission: Mission) {
+        try {
+          this.eventsService.emit({
+            type,
+            missionId: delivery.missionId,
+            deliveryId: delivery.id,
+            driverId: mission.driverId,
+            customerIds: delivery.customerId ? [delivery.customerId] : [],
+            occurredAt: new Date().toISOString(),
+          });
+        } catch (error) {
+          this.logger.error(`Événement ${type} non diffusé (livraison ${delivery.id})`, (error as Error).stack);
         }
   }
 }

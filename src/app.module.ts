@@ -29,8 +29,11 @@ import { DeliveryModule } from './delivery/delivery.module';
 import { IncidentModule } from './incident/incident.module';
 import { ReferentialsModule } from './referentials/referentials.module';
 import { DashboardModule } from './dashboard/dashboard.module';
-import { HeadOfficeModule } from './head-office/head-office.module';
+import { EstablishmentModule } from './establishment/establishment.module';
 import { LocationModule } from './location/location.module';
+import { EventsModule } from './events/events.module';
+import { PresenceModule } from './presence/presence.module';
+import { MissionValidationModule } from './mission-validation/mission-validation.module';
 
 @Module({
   imports: [AuthModule, UserModule, UserModule,
@@ -88,8 +91,11 @@ import { LocationModule } from './location/location.module';
     IncidentModule,
     ReferentialsModule,
     DashboardModule,
-    HeadOfficeModule,
+    EstablishmentModule,
     LocationModule,
+    EventsModule,
+    PresenceModule,
+    MissionValidationModule,
   ],
   controllers: [AppController],
   providers: [AppService, MailService,Generic,

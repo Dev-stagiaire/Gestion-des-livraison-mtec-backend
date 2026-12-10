@@ -1,7 +1,7 @@
 import { Type } from "class-transformer";
 import { IsLatitude, IsLongitude, IsNotEmpty, IsString } from "class-validator";
 
-export class CreateHeadOfficeDto {
+export class CreateEstablishmentDto {
 
     @IsString()
     @IsNotEmpty()

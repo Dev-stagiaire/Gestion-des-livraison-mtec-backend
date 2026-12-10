@@ -68,6 +68,7 @@ describe('Incidents and vehicles endpoints (e2e)', () => {
     delivery = await db.getRepository(Delivery).save({
       reference: `LIV-${tag}`, customerId: customer.id, missionId: mission.id, rank: 1, date: new Date(), priority: ref(REFERENTIAL.DELIVERY_PRIORITY, 'NORMAL'), status: ref(REFERENTIAL.DELIVERY_STATUS, 'PLANNED'),
       recipientName: `Rabe ${tag}`, recipientPhone: '0', recipientAddressLatitude: 0, recipientAddressLongitude: 0, Delivery_address: 'A',
+      arrivedAt: new Date(), // incident accepté seulement après l'arrivée sur le site
     } as Partial<Delivery>);
     cleanup.push(
       () => db.getRepository(Incident).find({ where: { deliveryId: delivery.id }, withDeleted: true })

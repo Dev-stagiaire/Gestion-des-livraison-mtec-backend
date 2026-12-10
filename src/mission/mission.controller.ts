@@ -18,6 +18,7 @@ export class MissionController {
     private readonly missionService: MissionService,
   ) {}
 
+  @AuthorizedRoles('ADMIN', 'PLANIFICATEUR')
   @Post('create')
   async create(@Body() createMissionDto: CreateMissionDto) {
     return await this.missionService.create(createMissionDto);
@@ -124,12 +125,16 @@ export class MissionController {
      return await this.missionService.addDelivery(missionId, deliveryId);
   }
 
+  // Validation du planning : réservée aux responsables (et à l'ADMIN), 403 pour les autres rôles
+  @AuthorizedRoles('ADMIN', 'RESPONSABLE')
   @Patch(':id/validate/planing')
   async validatePlaning(@Param('id', ParseIntPipe) missionId: number, @CurrentUser() user: { sub: number}){
 
       return await this.missionService.validationMission(missionId, user.sub, "delivery_plan");
   }
 
+  // Validation de la clôture : réservée aux responsables (et à l'ADMIN), 403 pour les autres rôles
+  @AuthorizedRoles('ADMIN', 'RESPONSABLE')
   @Patch(':id/validate/closure')
   async validateClosure(@Param('id', ParseIntPipe) missionId: number, @CurrentUser() user: { sub: number}){
 
@@ -142,20 +147,20 @@ export class MissionController {
   }
 
   // Seul le chauffeur de la mission peut déclarer le départ et le retour (contrôlé par le service)
-  @AuthorizedRoles('DRIVER', 'CHAUFFEUR')
+  @AuthorizedRoles('DRIVER')
   @Post('departure/:id')
   async departureMission(@Param('id', ParseIntPipe) missionId: number, @Body() deliveryEventDto: DeliveryEventDto, @CurrentUser() user: { sub: number}){
       return await this.missionService.eventMission('departure', missionId, deliveryEventDto, user.sub);
   }
 
   // Clôture par le chauffeur après l'arrivée ; le statut « clôturée » vient de la validation de clôture
-  @AuthorizedRoles('DRIVER', 'CHAUFFEUR')
+  @AuthorizedRoles('DRIVER')
   @Patch('close/:id')
   async closeMission(@Param('id', ParseIntPipe) missionId: number, @CurrentUser() user: { sub: number}){
       return await this.missionService.closeMission(missionId, user.sub);
   }
 
-  @AuthorizedRoles('DRIVER', 'CHAUFFEUR')
+  @AuthorizedRoles('DRIVER')
   @Post('return/:id')
   async returnMission(@Param('id', ParseIntPipe) missionId: number, @Body() deliveryEventDto: DeliveryEventDto, @CurrentUser() user: { sub: number}){
       return await this.missionService.eventMission('return', missionId, deliveryEventDto, user.sub);

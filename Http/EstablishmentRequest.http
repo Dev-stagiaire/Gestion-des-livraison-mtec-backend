@@ -1,0 +1,53 @@
+### Créer un établissement (permission CREATE_ESTABLISHMENT)
+
+POST http://localhost:3000/establishment/create
+Content-Type: application/json
+Authorization: Bearer
+
+{
+    "name": "Établissement Antananarivo",
+    "address": "Lot IVG 45 Analakely",
+    "latitude": -18.9086,
+    "longitude": 47.5255
+}
+
+### Établissements filtrés et paginés (recherche sur le nom ou l'adresse ; limit 1 à 100)
+
+GET http://localhost:3000/establishment/all?searchTerm=analakely&limit=10&offset=0
+Authorization: Bearer
+
+### Établissement par ID (404 si introuvable)
+
+GET http://localhost:3000/establishment/find/1
+Authorization: Bearer
+
+### Modifier un établissement (permission UPDATE_ESTABLISHMENT)
+
+PATCH http://localhost:3000/establishment/update/1
+Content-Type: application/json
+Authorization: Bearer
+
+{
+    "address": "Lot II A 12 Antaninarenina"
+}
+
+### Supprimer un établissement (permission DELETE_ESTABLISHMENT ; suppression douce)
+
+DELETE http://localhost:3000/establishment/remove/1
+Authorization: Bearer
+
+### Import CSV (permissions CREATE_ESTABLISHMENT et UPDATE_ESTABLISHMENT ; ligne avec id = mise à jour) : fichier envoyé dans le champ « file » (multipart), lu par importCsv (common/utils/import-csv.ts).
+### Séparateur « ; » ou « , » ; colonnes obligatoires : name, address, latitude, longitude. 1000 lignes max.
+### Réponse : { added, updated, errors: [{ line, messages }] } ; 400 si fichier absent, pas .csv, vide ou colonne manquante.
+
+POST http://localhost:3000/establishment/import/csv
+Authorization: Bearer
+Content-Type: multipart/form-data; boundary=CsvBoundary
+
+--CsvBoundary
+Content-Disposition: form-data; name="file"; filename="import.csv"
+Content-Type: text/csv
+
+name;address;latitude;longitude
+Établissement Antananarivo;Lot IVG 45 Analakely;-18.9086;47.5255
+--CsvBoundary--

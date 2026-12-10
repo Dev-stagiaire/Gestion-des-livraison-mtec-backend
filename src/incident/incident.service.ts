@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { CreateIncidentDto } from './dto/create-incident.dto';
 import { UpdateIncidentDto } from './dto/update-incident.dto';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -17,9 +17,13 @@ import { ReferentialsService } from '../referentials/referentials.service';
 import { DELIVERY_STATUS_CODE, REFERENTIAL } from '../referentials/referential-codes.const';
 import { ScopeService } from '../auth/access/scope.service';
 import { Scope } from '../auth/access/scope.types';
+import { EventsService } from '../events/events.service';
+import { MissionEventType } from '../events/events.types';
 
 @Injectable()
 export class IncidentService {
+
+  private readonly logger = new Logger(IncidentService.name);
 
   constructor(
 
@@ -37,6 +41,8 @@ export class IncidentService {
     private readonly referentialsService: ReferentialsService,
 
     private readonly scopeService: ScopeService,
+
+    private readonly eventsService: EventsService,
   ){}
 
   /** Types d'incident : valeurs du référentiel INCIDENT_TYPE. */
@@ -46,7 +52,8 @@ export class IncidentService {
 
   /**
    * Incident signalé sur une livraison (date = maintenant, createdBy = compte connecté).
-   * 404 livraison introuvable, 409 si la livraison est annulée ou si le même checkLocalId a déjà été envoyé (renvoi hors ligne).
+   * 404 livraison introuvable, 409 si la livraison est annulée ou si le même checkLocalId a déjà été envoyé (renvoi hors ligne),
+   * 400 avant l'arrivée du chauffeur sur le site.
    */
   async reportIncident(deliveryId: number, createIncidentDto: CreateIncidentDto, userId: number){
 
@@ -57,6 +64,7 @@ export class IncidentService {
       if (delivery.status === await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_STATUS, DELIVERY_STATUS_CODE.CANCELLED)) {
           throw new ConflictException(`Delivery ${deliveryId} is cancelled`);
       }
+      if (!delivery.arrivedAt) throw new BadRequestException('incident requires an arrival');
       await this.referentialsService.assertValue(REFERENTIAL.INCIDENT_TYPE, createIncidentDto.type, 'type');
 
       const existing = await this.incidentRepository.existsBy({ checkLocalId: createIncidentDto.checkLocalId});
@@ -73,6 +81,8 @@ export class IncidentService {
           longitude: createIncidentDto.longitude,
           description: createIncidentDto.description,
       }));
+      // Temps réel : seulement après l'enregistrement réussi
+      await this.emitEvent('incident.created', deliveryId, saved.id);
       return await this.findOne(saved.id);
   }
 
@@ -107,12 +117,37 @@ export class IncidentService {
           fileName: file.filename,
           mimeType: file.mimetype,
         }));
+        // Temps réel : après l'enregistrement de la photo (emitEvent ne lève jamais : le fichier n'est pas supprimé)
+        await this.emitEvent('incident.attachment_added', undefined, incidentId);
         const { fileData, ...attachement } = saved;
         return attachement;
 
       } catch (error) {
           await unlink(file.path).catch(() => undefined);
           throw error;
+      }
+  }
+
+  /**
+   * Événement temps réel (EventsService) : chauffeur de la mission et client de la livraison lus ici.
+   * Ne lève jamais : un échec est journalisé sans faire échouer la requête.
+   */
+  private async emitEvent(type: MissionEventType, deliveryId: number | undefined, incidentId: number) {
+      try {
+          const id = deliveryId ?? (await this.incidentRepository.findOneBy({ id: incidentId }))?.deliveryId;
+          const delivery = id ? await this.deliveryRepository.findOne({ where: { id }, relations: { mission: true } }) : null;
+          if (!delivery?.mission) return;
+          this.eventsService.emit({
+              type,
+              missionId: delivery.missionId,
+              deliveryId: delivery.id,
+              incidentId,
+              driverId: delivery.mission.driverId,
+              customerIds: delivery.customerId ? [delivery.customerId] : [],
+              occurredAt: new Date().toISOString(),
+          });
+      } catch (error) {
+          this.logger.error(`Événement ${type} non diffusé (incident ${incidentId})`, (error as Error).stack);
       }
   }
 

@@ -40,10 +40,10 @@ export default class PermissionSeed implements Seeder{
             // Utilisée par MissionController (annulation / reprise d'une livraison), donnée aussi au PLANIFICATEUR
             'CANCEL_DELIVERY',
 
-            // Utilisées par HeadOfficeController (@RequiredPermission)
-            'CREATE_HEAD_OFFICE',
-            'UPDATE_HEAD_OFFICE',
-            'DELETE_HEAD_OFFICE',
+            // Utilisées par EstablishmentController (@RequiredPermission)
+            'CREATE_ESTABLISHMENT',
+            'UPDATE_ESTABLISHMENT',
+            'DELETE_ESTABLISHMENT',
         ];
 
         let permissions_saved = await generic.createAfterCheck(dataSource, Permission, 'name', permissions);

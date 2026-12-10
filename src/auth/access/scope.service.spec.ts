@@ -4,6 +4,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { User } from '../../user/entities/user.entity';
 import { Driver } from '../../drivers/entities/driver.entity';
 import { Customer } from '../../customer/entities/customer.entity';
+import { Role } from '../../role/entities/role.entity';
 import { ScopeService } from './scope.service';
 
 const buildUser = (overrides: Partial<User> = {}): User =>
@@ -44,6 +45,12 @@ describe('ScopeService', () => {
     users.findOne.mockResolvedValue(buildUser({ driver: Object.assign(new Driver(), { id: 12 }) }));
 
     await expect(service.getScope(34)).resolves.toEqual({ type: 'driver', driverId: 12 });
+  });
+
+  it('should refuse a CLIENT role account without customer record', async () => {
+    users.findOne.mockResolvedValue(buildUser({ role: Object.assign(new Role(), { name: 'CLIENT' }) }));
+
+    await expect(service.getScope(34)).rejects.toThrow(ForbiddenException);
   });
 
   it('should give the customer id to a customer account', async () => {

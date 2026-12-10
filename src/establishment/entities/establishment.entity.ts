@@ -1,9 +1,9 @@
 import { Column, Entity } from "typeorm";
 import { BaseEntity } from "../../base.entity";
 
-// Siège : adresse et position (point de départ et de retour des tournées)
-@Entity('head_offices')
-export class HeadOffice extends BaseEntity{
+// Établissement : adresse et position (point de départ et de retour des tournées)
+@Entity('establishments')
+export class Establishment extends BaseEntity{
 
     @Column({ name: 'name'})
     name: string;

@@ -1,7 +1,7 @@
 import { Type } from "class-transformer";
 import { IsInt, IsOptional, IsString, Max, Min } from "class-validator";
 
-export class FilterHeadOfficeDto{
+export class FilterEstablishmentDto{
 
     // Nom ou adresse (insensible à la casse)
     @IsOptional()

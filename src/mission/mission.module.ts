@@ -12,6 +12,7 @@ import { TimezoneService } from '../common/timezone.service';
 import { Configuration } from '../common/entities/configuration.entity';
 import { AuthModule } from '../auth/auth.module';
 import { DeliveryService } from '../delivery/delivery.service';
+import { EventsModule } from '../events/events.module';
 import { Driver } from '../drivers/entities/driver.entity';
 import { Customer } from '../customer/entities/customer.entity';
 import { DeliveryNote } from '../delivery-note/entities/delivery-note.entity';
@@ -26,7 +27,8 @@ import { LocationModule } from '../location/location.module';
   // AuthModule : ScopeService (visibilité des missions selon le profil du compte connecté)
   // HttpModule, Route : itinéraires calculés par DeliveryService.create (service routing)
   imports: [TypeOrmModule.forFeature([User, Mission, MissionValidation, Delivery, Configuration, Driver, Customer, DeliveryNote, Route, IncidentAttachement]),
-  AuthModule, HttpModule.register({ timeout: 5000 }), LocationModule],
+  // EventsModule : EventsService, requis par DeliveryService (déclaré aussi dans ce module)
+  AuthModule, HttpModule.register({ timeout: 5000 }), LocationModule, EventsModule],
   controllers: [MissionController],
   providers: [MissionService, Generic, TimezoneService, DeliveryService, ScopeService, ReferentialsService, DeliveryService],
   exports: [TypeOrmModule]
