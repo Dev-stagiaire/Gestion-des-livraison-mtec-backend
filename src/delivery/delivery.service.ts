@@ -18,6 +18,7 @@ import { ReferentialsService } from '../referentials/referentials.service';
 import { DELIVERY_NOTE_STATUS_CODE, DELIVERY_STATUS_CODE, PRIORITY_CODE, REFERENTIAL } from '../referentials/referential-codes.const';
 import { ScopeService } from '../auth/access/scope.service';
 import { EventsService } from '../events/events.service';
+import { MissionMailService } from '../common/mail/mission-mail.service';
 import { Scope } from '../auth/access/scope.types';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
@@ -61,6 +62,7 @@ export class DeliveryService {
       private readonly attachementRepository: Repository<IncidentAttachement>,
 
       private readonly eventsService: EventsService,
+      private readonly missionMail: MissionMailService,
   ){}
 
   private readonly logger = new Logger(DeliveryService.name);
@@ -401,6 +403,8 @@ export class DeliveryService {
 
         // Clôture enregistrée : la livraison suivante démarre (un échec ici n'annule pas la clôture)
         if (type === 'closure') {
+          // Mails au planificateur et au responsable (non attendus, ne lèvent jamais)
+          void this.missionMail.deliveryCompleted(saved.id);
           try {
             await this.startNextDelivery(delivery.missionId, delivery.rank);
           } catch (error) {

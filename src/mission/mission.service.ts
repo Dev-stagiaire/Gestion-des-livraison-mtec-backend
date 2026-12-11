@@ -28,6 +28,8 @@ import { LocationService } from '../location/location.service';
 import { EventsService } from '../events/events.service';
 import { MissionEventType } from '../events/events.types';
 import { Route } from './entities/route.entity';
+import { Incident } from '../incident/entities/incident.entity';
+import { MissionMailService } from '../common/mail/mission-mail.service';
 
 @Injectable()
 export class MissionService {
@@ -53,6 +55,7 @@ export class MissionService {
         private readonly referentialsService: ReferentialsService,
 
         private readonly scopeService: ScopeService,
+        private readonly missionMail: MissionMailService,
 
         private readonly locationService: LocationService,
 
@@ -71,7 +74,8 @@ export class MissionService {
    * Mission « planned » pour un chauffeur et un véhicule existants.
    * plannedDepartureTime (HH:MM) est l'heure locale du jour de la mission dans le fuseau de l'application.
    */
-  async create(createMissionDto: CreateMissionDto) {
+  // userId : planificateur qui crée la mission (createdBy), destinataire des mails de suivi
+  async create(createMissionDto: CreateMissionDto, userId?: number) {
       // Données de la demande (pas de donnée sensible) : retrouvées dans le journal en cas d'échec
       const context = `chauffeur ${createMissionDto.driverId}, véhicule ${createMissionDto.vehicleId}, date ${createMissionDto.date}`
           + `, départ prévu ${createMissionDto.plannedDepartureTime ?? '-'}`
@@ -124,13 +128,15 @@ export class MissionService {
               statusId,
               isAccepted: false,
               isClosed: false,
+              createdBy: userId,
           }));
           this.logger.log(`Mission ${saved.reference} créée (id ${saved.id})`);
 
           // Une livraison par bon reçu : destinataire et adresse du bon, ceux du client seulement s'ils sont null.
           // Chaque bon passe à « Planifié » dès que sa livraison est créée (une erreur plus loin ne le laisse pas « Reçu »)
           const plannedNoteId = await this.referentialsService.getValueId(REFERENTIAL.DELIVERY_NOTE_STATUS, DELIVERY_NOTE_STATUS_CODE.PLANNED);
-          for (const note of notes) {
+          // Rangs proposés : du bon le plus proche du point de départ au plus éloigné
+          for (const note of this.byDistanceFromDeparture(notes, createMissionDto)) {
               const position = this.notePosition(note) as { latitude: number; longitude: number };
               await this.deliveryService.create({
                   missionId: saved.id,
@@ -151,6 +157,9 @@ export class MissionService {
               await this.refreshMissionLoad(this.dataSource.manager, Object.assign(saved, { vehicle }));
               this.logger.log(`Mission ${saved.reference} : ${notes.length} livraison(s) créée(s) depuis les bons ${notes.map((note) => note.id).join(', ')}`);
           }
+
+          // Mail au planificateur (non attendu, ne lève jamais)
+          void this.missionMail.missionEvent(saved.id, 'created');
 
           return await this.findOne(saved.id);
       } catch (error) {
@@ -273,7 +282,16 @@ export class MissionService {
             order: { date: 'DESC', id: 'DESC', deliveries: { rank: 'ASC' } },
         });
 
-        return { data: missions, count };
+        // Missions dont au moins une livraison a un incident (onglet « Incidents » du mobile, filtré sur le téléphone)
+        const withIncident = missions.length === 0 ? [] : await this.deliveryRepositry
+            .createQueryBuilder('delivery')
+            .select('DISTINCT delivery.missionId', 'missionId')
+            .innerJoin(Incident, 'incident', 'incident.deliveryId = delivery.id AND incident.deleted_at IS NULL')
+            .where('delivery.missionId IN (:...missionIds)', { missionIds: missions.map((mission) => mission.id) })
+            .getRawMany<{ missionId: number }>();
+        const incidentMissionIds = new Set(withIncident.map((row) => Number(row.missionId)));
+
+        return { data: missions.map((mission) => ({ ...mission, hasIncident: incidentMissionIds.has(mission.id) })), count };
   }
 
   /**
@@ -494,6 +512,30 @@ export class MissionService {
             mission.driver.user = user as typeof mission.driver.user;
         }
         return mission;
+  }
+
+  /**
+   * Carte des flottes : position GPS (M-Tec, objet nommé comme le véhicule) des missions « en route » visibles par le compte.
+   * Pas d'appel M-Tec sans mission en route ; une mission dont le véhicule n'a pas de position n'est pas renvoyée.
+   */
+  async getFleetLocations(userId: number) {
+        const scope = await this.scopeService.getScope(userId);
+        const onRouteId = await this.referentialsService.getValueId(REFERENTIAL.MISSION_STATUS, MISSION_STATUS_CODE.ON_ROUTE);
+        const query = this.missionRepositry.createQueryBuilder('m')
+            .innerJoin('m.vehicle', 'vehicle')
+            .select(['m.id', 'm.reference', 'm.vehicleId', 'vehicle.id', 'vehicle.name'])
+            .where('m.statusId = :onRouteId', { onRouteId });
+        this.applyMissionScope(query, scope);
+        const missions = (await query.getMany()).filter((mission) => mission.vehicle?.name?.trim());
+        if (missions.length === 0) return [];
+
+        const positions = await this.locationService.getPositions(missions.map((mission) => mission.vehicle.name));
+        return missions.flatMap((mission) => {
+            const position = positions.get(mission.vehicle.name.trim());
+            return position
+                ? [{ missionId: mission.id, reference: mission.reference, vehicleId: mission.vehicleId, name: mission.vehicle.name, ...position }]
+                : [];
+        });
   }
 
   //   ------------------------ Visibilité (ScopeService) ------------------------------
@@ -837,6 +879,8 @@ export class MissionService {
         }
         // Temps réel : après l'enregistrement (et le démarrage de la première livraison au départ)
         await this.emitEvent('mission.updated', mission);
+        // Mails au planificateur et au responsable (non attendus, ne lèvent jamais)
+        void this.missionMail.missionEvent(missionId, type);
         return await this.findOne(missionId);
   }
 
@@ -1088,7 +1132,8 @@ export class MissionService {
             // Bons abandonnés : leur livraison est réutilisée (même id, même référence)
             const reused = await this.deliveryService.restoreAbandoned(manager, deliveryNoteIds);
             let rank = await this.lastRank(manager, missionId);
-            const deliveries = notes.map((note) => {
+            // Nouveaux bons en fin de tournée, du plus proche au plus éloigné du départ (l'ordre déjà en place ne change pas)
+            const deliveries = this.byDistanceFromDeparture(notes, mission).map((note) => {
                 const position = this.notePosition(note) as { latitude: number; longitude: number };
                 rank++;
                 return manager.create(Delivery, {
@@ -1191,6 +1236,15 @@ export class MissionService {
   }
 
   /** Coordonnées de livraison du bon, sinon celles du client ; null si aucune. */
+  /** Bons triés par distance croissante (à vol d'oiseau) au point de départ de la mission ; sans point de départ : ordre inchangé. */
+  private byDistanceFromDeparture(notes: DeliveryNote[], departure: { departureLatitude?: number | null; departureLongitude?: number | null }) {
+        if (departure.departureLatitude == null || departure.departureLongitude == null) return notes;
+        const start = { latitude: departure.departureLatitude, longitude: departure.departureLongitude };
+        // Bons sans coordonnées déjà refusés (422) avant l'appel
+        const distanceOf = (note: DeliveryNote) => distanceInMeters(start, this.notePosition(note) as { latitude: number; longitude: number });
+        return [...notes].sort((a, b) => distanceOf(a) - distanceOf(b));
+  }
+
   private notePosition(note: DeliveryNote): { latitude: number; longitude: number } | null {
         if (note.deliveryLatitude != null && note.deliveryLongitude != null) {
             return { latitude: note.deliveryLatitude, longitude: note.deliveryLongitude };

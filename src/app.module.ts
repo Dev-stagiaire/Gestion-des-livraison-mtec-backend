@@ -34,6 +34,7 @@ import { LocationModule } from './location/location.module';
 import { EventsModule } from './events/events.module';
 import { PresenceModule } from './presence/presence.module';
 import { MissionValidationModule } from './mission-validation/mission-validation.module';
+import { NotificationModule } from './notification/notification.module';
 
 @Module({
   imports: [AuthModule, UserModule, UserModule,
@@ -96,6 +97,7 @@ import { MissionValidationModule } from './mission-validation/mission-validation
     EventsModule,
     PresenceModule,
     MissionValidationModule,
+    NotificationModule,
   ],
   controllers: [AppController],
   providers: [AppService, MailService,Generic,

@@ -17,6 +17,7 @@ import { Driver } from '../drivers/entities/driver.entity';
 import { Customer } from '../customer/entities/customer.entity';
 import { DeliveryNote } from '../delivery-note/entities/delivery-note.entity';
 import { ScopeService } from '../auth/access/scope.service';
+import { MissionMailModule } from '../common/mail/mission-mail.module';
 import { ReferentialsService } from '../referentials/referentials.service';
 import { IncidentAttachement } from '../incident/entities/incident-attachement.entity';
 import { User } from '../user/entities/user.entity';
@@ -28,7 +29,7 @@ import { LocationModule } from '../location/location.module';
   // HttpModule, Route : itinéraires calculés par DeliveryService.create (service routing)
   imports: [TypeOrmModule.forFeature([User, Mission, MissionValidation, Delivery, Configuration, Driver, Customer, DeliveryNote, Route, IncidentAttachement]),
   // EventsModule : EventsService, requis par DeliveryService (déclaré aussi dans ce module)
-  AuthModule, HttpModule.register({ timeout: 5000 }), LocationModule, EventsModule],
+  AuthModule, HttpModule.register({ timeout: 5000 }), LocationModule, EventsModule, MissionMailModule],
   controllers: [MissionController],
   providers: [MissionService, Generic, TimezoneService, DeliveryService, ScopeService, ReferentialsService, DeliveryService],
   exports: [TypeOrmModule]

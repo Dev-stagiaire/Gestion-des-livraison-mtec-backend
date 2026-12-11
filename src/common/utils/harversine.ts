@@ -10,9 +10,9 @@ export function distanceInMeters(
 ){
 
     const diffLat = toRad(b.latitude) - toRad(a.latitude);
-    const diffLong = toRad(b.longitude) - toRad(b.longitude);
+    const diffLong = toRad(b.longitude) - toRad(a.longitude);
     
-    const demi_corde = Math.sin(diffLat/2)**2 + Math.cos(a.latitude) * Math.cos(b.latitude) * Math.sin(diffLong/2)**2;
+    const demi_corde = Math.sin(diffLat/2)**2 + Math.cos(toRad(a.latitude)) * Math.cos(toRad(b.latitude)) * Math.sin(diffLong/2)**2;
     const distance = 2 * EARTH_RADIUS * Math.asin(Math.sqrt(demi_corde));
     return distance;
 }

@@ -16,6 +16,7 @@ import { DELIVERY_STATUS_CODE, REFERENTIAL } from '../referentials/referential-c
 import { refId, referentialsServiceMock } from '../referentials/testing/referentials.mock';
 import { ScopeService } from '../auth/access/scope.service';
 import { EventsService } from '../events/events.service';
+import { MissionMailService } from '../common/mail/mission-mail.service';
 import { Mission } from '../mission/entities/mission.entity';
 
 const CUSTOMER_ABSENT = refId(REFERENTIAL.INCIDENT_TYPE, 'CUSTOMER_ABSENT');
@@ -49,6 +50,7 @@ describe('IncidentService', () => {
   let attachements: { create: jest.Mock; save: jest.Mock; existsBy: jest.Mock; countBy: jest.Mock; findOneBy: jest.Mock };
   let deliveries: { findOneBy: jest.Mock; findOne: jest.Mock };
   let events: { emit: jest.Mock };
+  let missionMail: Record<'missionEvent' | 'incidentReported' | 'deliveryCompleted', jest.Mock>;
   const maxEnv = process.env.MAX_ATTACHEMENT;
 
   beforeEach(async () => {
@@ -79,6 +81,7 @@ describe('IncidentService', () => {
       })),
     };
     events = { emit: jest.fn() };
+    missionMail = { missionEvent: jest.fn(), incidentReported: jest.fn(), deliveryCompleted: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -91,6 +94,7 @@ describe('IncidentService', () => {
         // Visibilité : compte « all » (administration) ; chauffeur / client testés en e2e (incident-scope)
         { provide: ScopeService, useValue: { getScope: jest.fn().mockResolvedValue({ type: 'all' }) } },
         { provide: EventsService, useValue: events },
+        { provide: MissionMailService, useValue: missionMail },
       ],
     }).compile();
 
@@ -115,6 +119,7 @@ describe('IncidentService', () => {
         deliveryId: 21, createdBy: 34, checkLocalId: 'loc-1', type: CUSTOMER_ABSENT, date: expect.any(Date),
       }));
       expect(incidents.findOne).toHaveBeenCalled();
+      expect(missionMail.incidentReported).toHaveBeenCalledWith(9);
     });
 
     it('should throw NotFoundException for an unknown delivery', async () => {

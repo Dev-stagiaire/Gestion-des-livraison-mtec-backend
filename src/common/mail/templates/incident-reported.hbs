@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Incident signalé</title>
+</head>
+<body style="margin:0;padding:24px 12px;background:#f4f6fa;font-family:Arial,sans-serif;color:#263247;">
+  <div style="max-width:600px;margin:auto;background:#fff;border:1px solid #e7ebf1;border-radius:12px;overflow:hidden;">
+    <div style="padding:24px 28px;background:#23356A;color:#fff;">
+      <p style="font-size:12px;letter-spacing:1px;text-transform:uppercase;">Gestion des livraisons</p>
+      <h2>Incident signalé</h2>
+    </div>
+    <div style="padding:28px;">
+      <p>Bonjour,</p>
+      <p>Un incident a été signalé lors d'une livraison.</p>
+      <h4 style="color:#23356A;">Informations de l'incident</h4>
+      <table width="100%" cellpadding="10" style="border-collapse:collapse;font-size:14px;">
+        <tr><td>Référence livraison</td><td><strong>{{context.deliveryReference}}</strong></td></tr>
+        <tr><td>Client</td><td><strong>{{context.clientName}}</strong></td></tr>
+        <tr><td>Adresse</td><td><strong>{{context.deliveryAddress}}</strong></td></tr>
+        <tr><td>Cause</td><td><strong>{{context.cause}}</strong></td></tr>
+        <tr><td>Type d'incident</td><td><strong>{{context.incidentType}}</strong></td></tr>
+      </table>
+    </div>
+    <div style="padding:18px 28px;background:#fafbfc;border-top:1px solid #edf0f4;color:#8791a2;font-size:12px;">
+      Message automatique de votre application de gestion des livraisons.
+    </div>
+  </div>
+</body>
+</html>

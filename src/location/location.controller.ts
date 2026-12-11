@@ -1,7 +1,10 @@
 import { BadRequestException, Controller, Get, Query } from '@nestjs/common';
 import { LocationService } from './location.service';
+import { AuthorizedRoles } from '../common/decorators/roles.decorator';
 
 // objectName en query : les noms M-Tec contiennent des espaces (ex. « Isuzu NPR »)
+// N'importe quel véhicule par son nom : pas pour les chauffeurs ni les clients (carte des flottes : GET /mission/fleet/locations)
+@AuthorizedRoles('ADMIN', 'PLANIFICATEUR', 'RESPONSABLE')
 @Controller('location')
 export class LocationController {
   constructor(private readonly locationService: LocationService) {}

@@ -20,8 +20,8 @@ export class MissionController {
 
   @AuthorizedRoles('ADMIN', 'PLANIFICATEUR')
   @Post('create')
-  async create(@Body() createMissionDto: CreateMissionDto) {
-    return await this.missionService.create(createMissionDto);
+  async create(@Body() createMissionDto: CreateMissionDto, @CurrentUser() user: { sub: number }) {
+    return await this.missionService.create(createMissionDto, user.sub);
   }
 
   @Get('all')
@@ -45,6 +45,13 @@ export class MissionController {
   @Post('suggested')
   async getSuggestedMission(@Body() addDeliveryNotesDto: AddDeliveryNotesDto) {
     return await this.missionService.getSuggestedMission(addDeliveryNotesDto.deliveryNoteIds);
+  }
+
+  // Carte des flottes : position GPS des véhicules des missions « en route » visibles (client : celles qui portent ses livraisons)
+  @AuthorizedRoles('ADMIN', 'PLANIFICATEUR', 'RESPONSABLE', 'CLIENT')
+  @Get('fleet/locations')
+  async getFleetLocations(@CurrentUser() user: { sub: number }) {
+    return await this.missionService.getFleetLocations(user.sub);
   }
 
   @Get('find/:id')

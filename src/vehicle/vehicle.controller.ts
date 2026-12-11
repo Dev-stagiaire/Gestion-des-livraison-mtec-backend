@@ -4,7 +4,6 @@ import { VehicleService } from './vehicle.service';
 import { CreateVehicleDto } from './dto/create-vehicle.dto';
 import { UpdateVehicleDto } from './dto/update-vehicle.dto';
 import { Vehicle } from './entities/vehicule.entity';
-import { ParseDataDto } from './dto/parse-data.dto';
 import { FilterVehicleDto } from './dto/filter-vehicle.dto';
 import { VEHICLE_CSV_REQUIRED_COLUMNS } from './dto/import-vehicles-csv.dto';
 import { importCsv } from '../common/utils/import-csv';
@@ -33,15 +32,14 @@ export class VehicleController {
     return await this.vehicleService.getDataByExternalService(externalServiceId);
   }
 
-  // customerEmail en query string : un GET ne transporte pas de corps depuis le navigateur
   @Get("parse/data/:externalServiceId")
-  async parseData(@Param('externalServiceId', ParseIntPipe) externalServiceId: number, @Query() parseDataDto: ParseDataDto): Promise<Vehicle[]> {
-    return await this.vehicleService.parseData(externalServiceId, parseDataDto);
+  async parseData(@Param('externalServiceId', ParseIntPipe) externalServiceId: number): Promise<Vehicle[]> {
+    return await this.vehicleService.parseData(externalServiceId);
   }
 
   @Post("retrieve/save/vehicles/:externalServiceId")
-  async retrieveSaveVehicles(@Param('externalServiceId', ParseIntPipe) externalServiceId: number, @Body() parseDataDto: ParseDataDto): Promise<{ added: number, updated: number, errors: { line: number, messages: string[] }[] }> {
-    return await this.vehicleService.saveVehicles(externalServiceId, parseDataDto);
+  async retrieveSaveVehicles(@Param('externalServiceId', ParseIntPipe) externalServiceId: number): Promise<{ added: number, updated: number, errors: { line: number, messages: string[] }[] }> {
+    return await this.vehicleService.saveVehicles(externalServiceId);
   }
 
   @Get("find/all")

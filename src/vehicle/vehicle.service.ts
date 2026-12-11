@@ -8,7 +8,6 @@ import { AxiosError } from 'axios';
 import { Brackets, FindOptionsRelations, MoreThan, Repository } from 'typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Generic } from '../generic/generic.service';
-import { ParseDataDto } from './dto/parse-data.dto';
 import { QueryDto } from '../common/dto/query.dto';
 import { CommonService } from '../common/common.service';
 import { FilterVehicleDto } from './dto/filter-vehicle.dto';
@@ -98,11 +97,19 @@ export class VehicleService {
         throw new InternalServerErrorException('Service configuration error');
       }
 
+      const ver = configs.find((config) => config.name === 'MTEC_VER')?.value;
+
+      if (!ver) {
+        this.logger.error('Config MTEC_VER manquante');
+        throw new InternalServerErrorException('Service configuration error');
+      }
+
       const response = await firstValueFrom(
           this.httpService.get(endpoint, 
             {
               params: {
                 api: api,
+                ver: ver,
                 key: key,
                 cmd: command,
               },
@@ -114,26 +121,18 @@ export class VehicleService {
             })
           )
       );
-
       return response.data;
   }
 
-  async parseData(externalServiceId: number, parseDataDto: ParseDataDto): Promise<Vehicle[]>{
+  async parseData(externalServiceId: number): Promise<Vehicle[]>{
 
-    const filter = parseDataDto.customerEmail;
     const data  = await this.getDataByExternalService(externalServiceId);
 
-    const item = data.find((item) => {
-      return  item?.email === filter.trim();   
-    });
-
-
-    if (!item) {
-        throw new NotFoundException(
-            `Customer ${parseDataDto.customerEmail} not found`
-        );
+    // Réponse attendue : la liste des véhicules (sinon mapToEntites échouerait en 500)
+    if (!Array.isArray(data)) {
+        throw new NotFoundException(`No vehicle returned by external service ${externalServiceId}`);
     }
-    const vehicles = this.generic.mapToEntites(item.objects, Vehicle);
+    const vehicles = this.generic.mapToEntites(data, Vehicle);
     // Statut et type du service externe : ses ids ne sont pas des valeurs de nos référentiels
     return vehicles.map((vehicle) => Object.assign(vehicle, { statusId: undefined, typeId: undefined }));
   }
@@ -142,17 +141,21 @@ export class VehicleService {
    * Véhicule déjà en base (même plaque) : mis à jour ; sinon créé (pas de doublon à chaque import).
    * L'id du service externe est ignoré : il ne correspond pas à nos véhicules.
    * Un véhicule refusé (409, 400, 404) est signalé avec sa position dans la liste et sauté ; les autres sont importés.
+   * Sans plaque : signalé et sauté (rien pour le retrouver à l'import suivant ; plaque '' unique en base).
    */
-  async saveVehicles(externalServiceId: number, parseDataDto: ParseDataDto): Promise<{ added: number, updated: number, errors: { line: number, messages: string[] }[] }>{
-      const vehicles = await this.parseData(externalServiceId, parseDataDto);
+  async saveVehicles(externalServiceId: number): Promise<{ added: number, updated: number, errors: { line: number, messages: string[] }[] }>{
+      const vehicles = await this.parseData(externalServiceId);
       const result = { added: 0, updated: 0, errors: [] as { line: number, messages: string[] }[] };
       for (const [index, { id: _id, ...fields }] of vehicles.entries()) {
           // Champs absents (undefined, ex. statusId / typeId retirés par parseData) : la mise à jour ne les efface pas
           const vehicle = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as Partial<Vehicle>;
+          vehicle.plate_number = typeof vehicle.plate_number === 'string' ? vehicle.plate_number.trim() : '';
+          if (!vehicle.plate_number) {
+              result.errors.push({ line: index + 1, messages: [`${vehicle.name ?? ''} : plate_number is missing`] });
+              continue;
+          }
           try {
-              const existing = vehicle.plate_number
-                  ? await this.vehicleRepository.findOne({ where: { plate_number: vehicle.plate_number } })
-                  : null;
+              const existing = await this.vehicleRepository.findOne({ where: { plate_number: vehicle.plate_number } });
               if (existing) {
                   await this.update(existing.id, vehicle as UpdateVehicleDto);
                   result.updated++;

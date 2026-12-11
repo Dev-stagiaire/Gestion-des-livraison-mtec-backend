@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Retour de mission</title>
+</head>
+<body style="margin:0;padding:24px 12px;background:#f4f6fa;font-family:Arial,sans-serif;color:#263247;">
+  <div style="max-width:600px;margin:auto;background:#fff;border:1px solid #e7ebf1;border-radius:12px;overflow:hidden;">
+    <div style="padding:24px 28px;background:#23356A;color:#fff;">
+      <p style="font-size:12px;letter-spacing:1px;text-transform:uppercase;">Gestion des livraisons</p>
+      <h2>Retour de mission enregistré</h2>
+    </div>
+    <div style="padding:28px;">
+      <p>Bonjour,</p>
+      <p>Le retour de la mission a été enregistré.</p>
+      <h4 style="color:#23356A;">Informations de la mission</h4>
+      <table width="100%" cellpadding="10" style="border-collapse:collapse;font-size:14px;">
+        <tr><td>Référence mission</td><td><strong>{{context.missionReference}}</strong></td></tr>
+        <tr><td>Chauffeur</td><td><strong>{{context.driverName}}</strong></td></tr>
+        <tr><td>Véhicule</td><td><strong>{{context.vehicleName}}</strong></td></tr>
+        <tr><td>Heure de retour</td><td><strong>{{context.returnTime}}</strong></td></tr>
+      </table>
+    </div>
+    <div style="padding:18px 28px;background:#fafbfc;border-top:1px solid #edf0f4;color:#8791a2;font-size:12px;">
+      Message automatique de votre application de gestion des livraisons.
+    </div>
+  </div>
+</body>
+</html>

@@ -20,6 +20,7 @@ import { ScopeService } from '../auth/access/scope.service';
 import { DeliveryService } from '../delivery/delivery.service';
 import { LocationService } from '../location/location.service';
 import { EventsService } from '../events/events.service';
+import { MissionMailService } from '../common/mail/mission-mail.service';
 import { Route } from './entities/route.entity';
 
 const TZ = 'Indian/Antananarivo';
@@ -53,13 +54,14 @@ const loaded = (weight: number, volume: number, overrides: Partial<Delivery> = {
 describe('MissionService', () => {
   let service: MissionService;
   let deliveryService: { create: jest.Mock; createRoute: jest.Mock; restoreAbandoned: jest.Mock; startNextDelivery: jest.Mock };
-  let location: { getOdometer: jest.Mock };
+  let location: { getOdometer: jest.Mock; getPositions: jest.Mock };
   let events: { emit: jest.Mock };
+  let missionMail: Record<'missionEvent' | 'incidentReported' | 'deliveryCompleted', jest.Mock>;
   let missions: {
     create: jest.Mock; save: jest.Mock; findOne: jest.Mock; findOneBy: jest.Mock; find: jest.Mock;
     update: jest.Mock; softDelete: jest.Mock; createQueryBuilder: jest.Mock; findAndCount: jest.Mock;
   };
-  let deliveries: { existsBy: jest.Mock; findAndCount: jest.Mock; find: jest.Mock; findOne: jest.Mock; findOneBy: jest.Mock; update: jest.Mock };
+  let deliveries: { existsBy: jest.Mock; findAndCount: jest.Mock; find: jest.Mock; findOne: jest.Mock; findOneBy: jest.Mock; update: jest.Mock; createQueryBuilder: jest.Mock };
   let validations: { existsBy: jest.Mock; create: jest.Mock; save: jest.Mock; findAndCount: jest.Mock };
   let referentials: ReturnType<typeof referentialsServiceMock>;
   let repositories: Map<unknown, Record<string, jest.Mock>>;
@@ -123,6 +125,7 @@ describe('MissionService', () => {
     deliveries = {
       existsBy: jest.fn().mockResolvedValue(false), findAndCount: jest.fn().mockResolvedValue([[], 0]), find: jest.fn().mockResolvedValue([]),
       findOne: jest.fn().mockResolvedValue(null), findOneBy: jest.fn().mockResolvedValue(null), update: jest.fn().mockResolvedValue({ affected: 1 }),
+      createQueryBuilder: jest.fn(),
     };
     validations = {
       existsBy: jest.fn().mockResolvedValue(false),
@@ -131,8 +134,9 @@ describe('MissionService', () => {
       findAndCount: jest.fn().mockResolvedValue([[], 0]),
     };
     referentials = referentialsServiceMock();
-    location = { getOdometer: jest.fn().mockResolvedValue({ odometer: 12345.6 }) };
+    location = { getOdometer: jest.fn().mockResolvedValue({ odometer: 12345.6 }), getPositions: jest.fn().mockResolvedValue(new Map()) };
     events = { emit: jest.fn() };
+    missionMail = { missionEvent: jest.fn(), incidentReported: jest.fn(), deliveryCompleted: jest.fn() };
     deliveryService = {
       create: jest.fn().mockResolvedValue({}), createRoute: jest.fn().mockResolvedValue(undefined), restoreAbandoned: jest.fn().mockResolvedValue(new Map()),
       startNextDelivery: jest.fn().mockResolvedValue(undefined),
@@ -162,6 +166,7 @@ describe('MissionService', () => {
         { provide: DeliveryService, useValue: deliveryService },
         { provide: LocationService, useValue: location },
         { provide: EventsService, useValue: events },
+        { provide: MissionMailService, useValue: missionMail },
       ],
     }).compile();
 
@@ -169,9 +174,31 @@ describe('MissionService', () => {
   });
 
   describe('create', () => {
+    // Départ à Analakely : bon 11 à ~1 km à l'est (même latitude), bon 12 à ~5 km au sud, bon 10 à ~15 km au nord-est
+    const byDistanceNotes = () => [
+      buildNote(10, 1, 1, { deliveryLatitude: -18.8, deliveryLongitude: 47.6 }),
+      buildNote(11, 1, 1, { deliveryLatitude: -18.9, deliveryLongitude: 47.51 }),
+      buildNote(12, 1, 1, { deliveryLatitude: -18.95, deliveryLongitude: 47.5 }),
+    ];
+    const departure = { departureLatitude: -18.9, departureLongitude: 47.5 };
+
+    it('should rank the deliveries from the nearest to the farthest note from the departure', async () => {
+      state.notes = byDistanceNotes();
+      await service.create({ driverId: 12, vehicleId: 7, date: '2026-12-03', deliveryNoteIds: [10, 11, 12], ...departure });
+      expect(deliveryService.create.mock.calls.map(([dto]) => (dto as { deliveryNoteId: number }).deliveryNoteId)).toEqual([11, 12, 10]);
+    });
+
+    it('should keep the selection order without departure point', async () => {
+      state.notes = byDistanceNotes();
+      await service.create({ driverId: 12, vehicleId: 7, date: '2026-12-03', deliveryNoteIds: [10, 11, 12] });
+      expect(deliveryService.create.mock.calls.map(([dto]) => (dto as { deliveryNoteId: number }).deliveryNoteId)).toEqual([10, 11, 12]);
+    });
     it('should create a planned mission with a reference and the local departure time', async () => {
-      await service.create({ driverId: 12, vehicleId: 7, date: '2026-12-03', plannedDepartureTime: '08:30' });
+      await service.create({ driverId: 12, vehicleId: 7, date: '2026-12-03', plannedDepartureTime: '08:30' }, 34);
+      // Planificateur : destinataire des mails de suivi
+      expect(missionMail.missionEvent).toHaveBeenCalledWith(3, 'created');
       expect(missions.save).toHaveBeenCalledWith(expect.objectContaining({
+        createdBy: 34,
         reference: expect.stringMatching(/^MIS-20261203-[0-9A-F]{6}$/),
         statusId: refId(REFERENTIAL.MISSION_STATUS, 'PLANNED'),
         // 08:30 à Antananarivo (UTC+3) = 05:30 UTC
@@ -229,6 +256,41 @@ describe('MissionService', () => {
     });
   });
 
+  describe('getFleetLocations', () => {
+    const fleetQueryBuilder = (rows: Mission[]) => {
+      const qb: Record<string, jest.Mock> = {};
+      for (const method of ['innerJoin', 'select', 'where', 'andWhere']) qb[method] = jest.fn().mockReturnValue(qb);
+      qb.getMany = jest.fn().mockResolvedValue(rows);
+      missions.createQueryBuilder.mockReturnValue(qb);
+      return qb;
+    };
+
+    it('should return the GPS position of the vehicles of the missions on route, without the missions lacking a position', async () => {
+      const qb = fleetQueryBuilder([
+        buildMission({ id: 3, reference: 'MIS-3', vehicleId: 7, vehicle: buildVehicle({ name: 'Isuzu NPR ' }) }),
+        buildMission({ id: 4, reference: 'MIS-4', vehicleId: 8, vehicle: buildVehicle({ id: 8, name: 'Canter' }) }),
+      ]);
+      const position = { lat: -18.9, lng: 47.5, speed: 40, angle: 90, trackedAt: '2026-12-10T08:00:00.000Z', locValid: true };
+      location.getPositions.mockResolvedValue(new Map([['Isuzu NPR', position]]));
+
+      await expect(service.getFleetLocations(34)).resolves.toEqual([
+        { missionId: 3, reference: 'MIS-3', vehicleId: 7, name: 'Isuzu NPR ', ...position },
+      ]);
+      expect(qb.where).toHaveBeenCalledWith('m.statusId = :onRouteId', { onRouteId: refId(REFERENTIAL.MISSION_STATUS, 'ON_ROUTE') });
+      expect(location.getPositions).toHaveBeenCalledWith(['Isuzu NPR ', 'Canter']);
+    });
+
+    it('should keep a customer to the missions carrying his deliveries, and not call M-Tec without mission on route', async () => {
+      const qb = fleetQueryBuilder([]);
+      // ScopeService fourni en valeur dans le module : mock lu sur le service
+      (service as unknown as { scopeService: { getScope: jest.Mock } }).scopeService.getScope.mockResolvedValueOnce({ type: 'customer', customerId: 5 });
+
+      await expect(service.getFleetLocations(34)).resolves.toEqual([]);
+      expect(qb.andWhere).toHaveBeenCalledWith(expect.stringContaining('sd.customer_id = :scopeCustomerId'), { scopeCustomerId: 5 });
+      expect(location.getPositions).not.toHaveBeenCalled();
+    });
+  });
+
   describe('filterMissions', () => {
     it('should apply the filters and remove the secrets of the driver account', async () => {
       const qb: Record<string, jest.Mock> = {};
@@ -252,16 +314,42 @@ describe('MissionService', () => {
   });
 
   describe('getMissionsAssignToDriver', () => {
+    // Requête des missions avec incident : renvoie les lignes brutes données
+    const rawQueryBuilder = (rows: { missionId: string }[]) => {
+      const qb: Record<string, jest.Mock> = {};
+      for (const method of ['select', 'innerJoin', 'where']) qb[method] = jest.fn().mockReturnValue(qb);
+      qb.getRawMany = jest.fn().mockResolvedValue(rows);
+      return qb;
+    };
+
     it('should find the missions of the driver linked to the connected account, with their deliveries in order', async () => {
       const mission = buildMission();
       missions.findAndCount.mockResolvedValueOnce([[mission], 1]);
 
-      await expect(service.getMissionsAssignToDriver(34)).resolves.toEqual({ data: [mission], count: 1 });
+      deliveries.createQueryBuilder.mockReturnValue(rawQueryBuilder([]));
+
+      await expect(service.getMissionsAssignToDriver(34)).resolves.toEqual({ data: [{ ...mission, hasIncident: false }], count: 1 });
       expect(missions.findAndCount).toHaveBeenCalledWith(expect.objectContaining({
         where: { driver: { userId: 34 } },
         relations: expect.objectContaining({ vehicle: true, status: true, deliveries: true }),
         order: expect.objectContaining({ deliveries: { rank: 'ASC' } }),
       }));
+    });
+
+    it('should flag the missions having a delivery with an incident', async () => {
+      missions.findAndCount.mockResolvedValueOnce([[buildMission({ id: 3 }), buildMission({ id: 4 })], 2]);
+      const qb = rawQueryBuilder([{ missionId: '4' }]);
+      deliveries.createQueryBuilder.mockReturnValue(qb);
+
+      const { data } = await service.getMissionsAssignToDriver(34);
+
+      expect(data.map((mission) => [mission.id, mission.hasIncident])).toEqual([[3, false], [4, true]]);
+      expect(qb.where).toHaveBeenCalledWith(expect.any(String), { missionIds: [3, 4] });
+    });
+
+    it('should not query the incidents when the driver has no mission', async () => {
+      await expect(service.getMissionsAssignToDriver(34)).resolves.toEqual({ data: [], count: 0 });
+      expect(deliveries.createQueryBuilder).not.toHaveBeenCalled();
     });
   });
 
@@ -493,6 +581,21 @@ describe('MissionService', () => {
   });
 
   describe('addDeliveryNote', () => {
+    it('should add the new notes after the last rank, from the nearest to the farthest from the departure', async () => {
+      state.mission = buildMission({ departureLatitude: -18.9, departureLongitude: 47.5 });
+      state.notes = [
+        buildNote(10, 1, 1, { deliveryLatitude: -18.8, deliveryLongitude: 47.6 }),
+        buildNote(11, 1, 1, { deliveryLatitude: -18.9, deliveryLongitude: 47.51 }),
+      ];
+
+      await service.addDeliveryNote(3, [10, 11]);
+
+      expect(manager.save).toHaveBeenCalledWith(Delivery, [
+        expect.objectContaining({ deliveryNoteId: 11, rank: 3 }),
+        expect.objectContaining({ deliveryNoteId: 10, rank: 4 }),
+      ]);
+    });
+
     it('should create one planned delivery per note, at the end of the mission, and plan the notes', async () => {
       state.notes = [buildNote(41, 300, 2), buildNote(42, 200, 1, { deliveryLatitude: null, deliveryLongitude: null })];
       state.inMission = [loaded(100, 1)];
@@ -714,6 +817,7 @@ describe('MissionService', () => {
       missions.findOne.mockResolvedValueOnce(own({ departureTime: null, returnTime: null }));
       await service.eventMission('departure', 3, { occurredAt: new Date(Date.now() - 600_000).toISOString(), latitude: -18.9, longitude: 47.5 }, 34);
       expect(events.emit).toHaveBeenCalledWith(updated);
+      expect(missionMail.missionEvent).toHaveBeenCalledWith(3, 'departure');
 
       events.emit.mockClear();
       missions.findOne.mockResolvedValueOnce(own({ departureTime: new Date(), returnTime: new Date() }));
@@ -860,6 +964,7 @@ describe('MissionService', () => {
 
       await service.eventMission('return', 3, event(), 34);
       expect(manager.update).toHaveBeenCalled();
+      expect(missionMail.missionEvent).toHaveBeenCalledWith(3, 'return');
     });
 
     it.each([

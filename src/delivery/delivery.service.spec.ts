@@ -14,6 +14,7 @@ import { REFERENTIAL } from '../referentials/referential-codes.const';
 import { refId, referentialsServiceMock } from '../referentials/testing/referentials.mock';
 import { ScopeService } from '../auth/access/scope.service';
 import { EventsService } from '../events/events.service';
+import { MissionMailService } from '../common/mail/mission-mail.service';
 import { HttpService } from '@nestjs/axios';
 import { of, throwError } from 'rxjs';
 import { Route } from '../mission/entities/route.entity';
@@ -74,6 +75,7 @@ describe('DeliveryService', () => {
   let http: { post: jest.Mock };
   let attachements: { findOneBy: jest.Mock; create: jest.Mock; save: jest.Mock };
   let events: { emit: jest.Mock };
+  let missionMail: Record<'missionEvent' | 'incidentReported' | 'deliveryCompleted', jest.Mock>;
 
   beforeEach(async () => {
     deliveries = {
@@ -105,6 +107,7 @@ describe('DeliveryService', () => {
     };
     http = { post: jest.fn() };
     events = { emit: jest.fn() };
+    missionMail = { missionEvent: jest.fn(), incidentReported: jest.fn(), deliveryCompleted: jest.fn() };
     attachements = {
       findOneBy: jest.fn().mockResolvedValue(null),
       create: jest.fn((data: Partial<IncidentAttachement>) => Object.assign(new IncidentAttachement(), data)),
@@ -127,6 +130,7 @@ describe('DeliveryService', () => {
         { provide: getRepositoryToken(Route), useValue: routes },
         { provide: HttpService, useValue: http },
         { provide: EventsService, useValue: events },
+        { provide: MissionMailService, useValue: missionMail },
       ],
     }).compile();
 
@@ -395,6 +399,7 @@ describe('DeliveryService', () => {
         deliveries.findOneBy.mockResolvedValue(buildDelivery({ arrivedAt: new Date(minutesAgo(10)), signature: 77 }));
         await service.eventAtSite('closure', 21, event(), 34);
         expect(events.emit).toHaveBeenCalledWith(expect.objectContaining({ type: 'delivery.closed', deliveryId: 21, customerIds: [] }));
+        expect(missionMail.deliveryCompleted).toHaveBeenCalledWith(21);
       });
 
       it('should emit nothing when the save fails', async () => {

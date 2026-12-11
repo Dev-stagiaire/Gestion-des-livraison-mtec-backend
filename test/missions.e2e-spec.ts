@@ -10,6 +10,7 @@ import { Delivery } from '../src/delivery/entities/delivery.entity';
 import { Driver } from '../src/drivers/entities/driver.entity';
 import { Mission } from '../src/mission/entities/mission.entity';
 import { MissionValidation } from '../src/mission/entities/mission-validation.entity';
+import { Incident } from '../src/incident/entities/incident.entity';
 import { REFERENTIAL } from '../src/referentials/referential-codes.const';
 import { Role } from '../src/role/entities/role.entity';
 import { User } from '../src/user/entities/user.entity';
@@ -199,6 +200,22 @@ describe('Missions and deliveries endpoints (e2e)', () => {
       await db.getRepository(Delivery).delete({ missionId: mission.id });
       await http().delete(`/mission/${mission.id}`).set(as(plannerToken)).expect(200);
       await http().get(`/mission/find/${mission.id}`).set(as(plannerToken)).expect(404);
+    });
+  });
+
+  describe('GET /mission/find/assign/to', () => {
+    it('should flag the missions of the driver having a delivery with an incident', async () => {
+      const [withIncident, without] = [(await createMission().expect(201)).body, (await createMission().expect(201)).body];
+      const note = await insertNote(1, 0);
+      await http().post(`/mission/${withIncident.id}/delivery-notes`).set(as(plannerToken)).send({ deliveryNoteIds: [note.id] }).expect(201);
+      const [delivery] = await db.getRepository(Delivery).findBy({ missionId: withIncident.id });
+      await db.getRepository(Incident).save({
+        checkLocalId: randomUUID(), deliveryId: delivery.id, date: new Date(), cause: 'Panne', description: 'Test', latitude: 0, longitude: 0,
+      });
+
+      const res = await http().get('/mission/find/assign/to').set(as(driverToken)).expect(200);
+      const flags = Object.fromEntries((res.body.data as { id: number; hasIncident: boolean }[]).map((mission) => [mission.id, mission.hasIncident]));
+      expect(flags).toEqual({ [withIncident.id]: true, [without.id]: false });
     });
   });
 

@@ -10,6 +10,7 @@ import { Configuration } from '../common/entities/configuration.entity';
 import { TimezoneService } from '../common/timezone.service';
 import { AuthModule } from '../auth/auth.module';
 import { EventsModule } from '../events/events.module';
+import { MissionMailModule } from '../common/mail/mission-mail.module';
 
 @Module({
   imports: [
@@ -18,6 +19,8 @@ import { EventsModule } from '../events/events.module';
     AuthModule,
     // EventsService : événements temps réel (incident créé, photo ajoutée)
     EventsModule,
+    // Mails de suivi (incident signalé) et notifications
+    MissionMailModule,
   ],
   controllers: [IncidentController],
   providers: [IncidentService, TimezoneService],

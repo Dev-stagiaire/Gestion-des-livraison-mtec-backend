@@ -3,6 +3,7 @@ import { HttpModule } from '@nestjs/axios';
 import { Route } from '../mission/entities/route.entity';
 import { DeliveryService } from './delivery.service';
 import { EventsModule } from '../events/events.module';
+import { MissionMailModule } from '../common/mail/mission-mail.module';
 import { DeliveryController } from './delivery.controller';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Delivery } from './entities/delivery.entity';
@@ -25,6 +26,8 @@ import { IncidentAttachement } from '../incident/entities/incident-attachement.e
     AuthModule,
     // EventsService : événements temps réel (arrivée, clôture)
     EventsModule,
+    // Mails de suivi (clôture de livraison) et notifications
+    MissionMailModule,
   ],
   controllers: [DeliveryController],
   providers: [DeliveryService, TimezoneService],

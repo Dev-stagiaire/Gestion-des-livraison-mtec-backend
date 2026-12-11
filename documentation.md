@@ -226,3 +226,9 @@ apina anio ao amn tsconfig:
   "types": ["node", "jest"],
 
 mampiasa npx satria bloquenle nvm le nest-cli => npx nest g res delivery-note
+
+
+
+
+events => Sse 
+presence => websocket 

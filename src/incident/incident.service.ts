@@ -18,6 +18,7 @@ import { DELIVERY_STATUS_CODE, REFERENTIAL } from '../referentials/referential-c
 import { ScopeService } from '../auth/access/scope.service';
 import { Scope } from '../auth/access/scope.types';
 import { EventsService } from '../events/events.service';
+import { MissionMailService } from '../common/mail/mission-mail.service';
 import { MissionEventType } from '../events/events.types';
 
 @Injectable()
@@ -43,6 +44,7 @@ export class IncidentService {
     private readonly scopeService: ScopeService,
 
     private readonly eventsService: EventsService,
+    private readonly missionMail: MissionMailService,
   ){}
 
   /** Types d'incident : valeurs du référentiel INCIDENT_TYPE. */
@@ -83,6 +85,8 @@ export class IncidentService {
       }));
       // Temps réel : seulement après l'enregistrement réussi
       await this.emitEvent('incident.created', deliveryId, saved.id);
+      // Mails au planificateur et au responsable (non attendus, ne lèvent jamais)
+      void this.missionMail.incidentReported(saved.id);
       return await this.findOne(saved.id);
   }
 

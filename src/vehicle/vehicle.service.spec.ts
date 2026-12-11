@@ -186,6 +186,7 @@ describe('VehicleService', () => {
       { name: 'MTEC_API', value: 'api' },
       { name: 'MTEC_KEY', value: 'key' },
       { name: 'MTEC_COMMAND', value: 'cmd' },
+      { name: 'MTEC_VER', value: '1.0' },
     ];
 
     it('should throw InternalServerErrorException when a configuration is missing', async () => {
@@ -194,14 +195,11 @@ describe('VehicleService', () => {
       expect(http.get).not.toHaveBeenCalled();
     });
 
-    it('should map the vehicles of the customer with the given email', async () => {
-      common.findExternalServiceConfigsById.mockResolvedValue({ data: configs, total: 4 });
-      http.get.mockReturnValue(of({ data: [
-        { email: 'other@example.com', objects: [{ name: 'X' }] },
-        { email: 'client@example.com', objects: [{ name: 'Isuzu', plate_number: '1234 TBA', statusId: 2, typeId: 5 }] },
-      ] }));
-      const result = await service.parseData(1, { customerEmail: ' client@example.com ' });
-      expect(http.get).toHaveBeenCalledWith('https://mtec.example/api', { params: { api: 'api', key: 'key', cmd: 'cmd' } });
+    it('should map the vehicles returned by the external service', async () => {
+      common.findExternalServiceConfigsById.mockResolvedValue({ data: configs, total: 5 });
+      http.get.mockReturnValue(of({ data: [{ name: 'Isuzu', plate_number: '1234 TBA', statusId: 2, typeId: 5 }] }));
+      const result = await service.parseData(1);
+      expect(http.get).toHaveBeenCalledWith('https://mtec.example/api', { params: { api: 'api', ver: '1.0', key: 'key', cmd: 'cmd' } });
       expect(result).toHaveLength(1);
       expect(result[0]).toBeInstanceOf(Vehicle);
       expect(result[0].name).toBe('Isuzu');
@@ -211,18 +209,16 @@ describe('VehicleService', () => {
     });
 
     it('should update the vehicles whose plate is known and create the others, ignoring the external id', async () => {
-      common.findExternalServiceConfigsById.mockResolvedValue({ data: configs, total: 4 });
+      common.findExternalServiceConfigsById.mockResolvedValue({ data: configs, total: 5 });
       http.get.mockReturnValue(of({ data: [
-        { email: 'client@example.com', objects: [
-          { id: 99, name: 'Isuzu (M-Tec)', plate_number: '1234 TBA', statusId: 2 },
-          { id: 100, name: 'Mazda', plate_number: '5678 TBB' },
-        ] },
+        { id: 99, name: 'Isuzu (M-Tec)', plate_number: '1234 TBA', statusId: 2 },
+        { id: 100, name: 'Mazda', plate_number: ' 5678 TBB ' },
       ] }));
       const existing = buildVehicle({ id: 7, plate_number: '1234 TBA' });
       vehicles.findOne.mockImplementation(async ({ where }: { where: { id?: number; plate_number?: string } }) =>
         where.plate_number === '1234 TBA' || where.id === 7 ? existing : null);
 
-      await expect(service.saveVehicles(1, { customerEmail: 'client@example.com' })).resolves.toEqual({ added: 1, updated: 1, errors: [] });
+      await expect(service.saveVehicles(1)).resolves.toEqual({ added: 1, updated: 1, errors: [] });
 
       // Mise à jour du véhicule 7 (pas de l'id M-Tec 99) ; son statut n'est pas effacé
       expect(vehicles.save).toHaveBeenCalledWith(expect.objectContaining({ id: 7, name: 'Isuzu (M-Tec)', statusId: VEHICLE_STATUS('AVAILABLE') }));
@@ -231,29 +227,35 @@ describe('VehicleService', () => {
       expect(vehicles.create).not.toHaveBeenCalledWith(expect.objectContaining({ id: 100 }));
     });
 
-    it('should skip a refused vehicle and import the next ones', async () => {
-      common.findExternalServiceConfigsById.mockResolvedValue({ data: configs, total: 4 });
+    it('should skip a refused vehicle or a vehicle without plate, and import the next ones', async () => {
+      common.findExternalServiceConfigsById.mockResolvedValue({ data: configs, total: 5 });
       http.get.mockReturnValue(of({ data: [
-        { email: 'client@example.com', objects: [
-          { name: 'Refusé', plate_number: '1111 TAA' },
-          { name: 'Mazda', plate_number: '5678 TBB' },
-        ] },
+        { name: 'Refusé', plate_number: '1111 TAA' },
+        { name: 'Sans plaque', plate_number: '  ' },
+        { name: 'Sans plaque 2' },
+        { name: 'Mazda', plate_number: '5678 TBB' },
       ] }));
       // 1111 TAA : plaque d'un véhicule supprimé (withDeleted) → 409 à la création
       vehicles.findOne.mockImplementation(async ({ where, withDeleted }: { where: { plate_number?: string }; withDeleted?: boolean }) =>
         withDeleted && where.plate_number === '1111 TAA' ? buildVehicle({ id: 3, plate_number: '1111 TAA' }) : where.plate_number ? null : buildVehicle());
 
-      const result = await service.saveVehicles(1, { customerEmail: 'client@example.com' });
+      const result = await service.saveVehicles(1);
 
       expect(result.added).toBe(1);
       expect(result.updated).toBe(0);
-      expect(result.errors).toEqual([{ line: 1, messages: [expect.stringContaining('1111 TAA')] }]);
+      expect(result.errors).toEqual([
+        { line: 1, messages: [expect.stringContaining('1111 TAA')] },
+        { line: 2, messages: ['Sans plaque : plate_number is missing'] },
+        { line: 3, messages: ['Sans plaque 2 : plate_number is missing'] },
+      ]);
+      // Plaque vide jamais enregistrée (contrainte unique)
+      expect(vehicles.create).toHaveBeenCalledTimes(1);
     });
 
-    it('should throw NotFoundException when no customer has this email', async () => {
-      common.findExternalServiceConfigsById.mockResolvedValue({ data: configs, total: 4 });
-      http.get.mockReturnValue(of({ data: [] }));
-      await expect(service.parseData(1, { customerEmail: 'nobody@example.com' })).rejects.toBeInstanceOf(NotFoundException);
+    it('should throw NotFoundException when the external service does not return a list', async () => {
+      common.findExternalServiceConfigsById.mockResolvedValue({ data: configs, total: 5 });
+      http.get.mockReturnValue(of({ data: { error: 'invalid key' } }));
+      await expect(service.parseData(1)).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 });
